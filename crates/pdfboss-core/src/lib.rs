@@ -46,10 +46,12 @@ pub mod viewer_preferences;
 pub mod xref;
 
 pub use annotation::{
-    action_with, annotations_with, document_additional_actions_with, page_additional_actions_with,
-    Action, ActionKind, Annotation, AnnotationFlags, AnnotationState, Border, Markup, Relationship,
-    ReplyType, Target, TargetAnnotation, TargetPage, Trigger, TriggeredAction, WindowsLaunch,
-    MAX_ACTIONS, MAX_TARGET_DEPTH,
+    action_with, annotations_with, detailed_annotations_with, document_additional_actions_with,
+    page_additional_actions_with, Action, ActionKind, Annotation, AnnotationDetails,
+    AnnotationFlags, AnnotationState, Border, BorderEffect, CalloutLine, Caret, CaretSymbol,
+    DetailedAnnotation, FreeText, Markup, Redaction, Relationship, ReplyType, Target,
+    TargetAnnotation, TargetPage, Trigger, TriggeredAction, WindowsLaunch, MAX_ACTIONS,
+    MAX_TARGET_DEPTH,
 };
 pub use article::{articles_with, page_beads_with, ArticleThread, Bead};
 pub use cmap::{cid_to_unicode, type0_encoding, CidCmap, CidToUnicode, Type0Encoding};
@@ -63,13 +65,15 @@ pub use destination::{
     Destination, DestinationPage, Fit,
 };
 pub use document::{
-    content_stream_data_with, decoded_stream_data_with, map_pages, map_pages_forking,
-    page_content_with, Document, DocumentSeed, Metadata, Page,
+    content_stream_data_with, decoded_stream_data_with, effective_version_with, map_pages,
+    map_pages_forking, page_content_with, Document, DocumentSeed, Metadata, Page, TabOrder,
 };
 pub use elements::{Element, ElementOpts, Span, XrefKind};
 pub use embedded_file::{
-    embedded_file_data_with, embedded_files_with, file_spec_data_with, file_spec_with,
-    spec_components, EmbeddedFile, FileSpec,
+    collection_item_with, collection_with, embedded_file_data_with, embedded_files_with,
+    file_spec_data_with, file_spec_with, spec_components, Collection, CollectionField,
+    CollectionItem, CollectionSortKey, CollectionSubitem, CollectionValue, CollectionView,
+    EmbeddedFile, FileSpec,
 };
 pub use error::{Error, Result};
 pub use extension::{extensions_with, DeveloperExtension};
@@ -86,7 +90,10 @@ pub use linearization::{linearization_dictionary, Linearization};
 pub use measure::{
     measure_from, viewports_with, FractionFormat, LabelPosition, Measure, NumberFormat, Viewport,
 };
-pub use names::{name_tree_root_with, named_with, names_with, NameTree};
+pub use names::{
+    name_tree_root_with, named_pages_with, named_with, names_with, NameTree, NamedPage,
+    NamedPageKind,
+};
 pub use object::{Dict, Name, ObjRef, Object, Stream};
 pub use oc::{optional_content_groups_with, OcEvent, OcGroup, OcState, OcUsage};
 pub use outline::{outline_with, OutlineItem};
@@ -105,8 +112,9 @@ pub use source::{
     ObjectSource, MAX_RESOLVE_DEPTH,
 };
 pub use structure::{
-    AttributeObject, ContentItem, MarkedContentId, PlacedItem, Placement, StandardKind,
-    StandardOwner, StandardType, StructureElement, StructureTree,
+    AttributeObject, ContentItem, HeaderScope, MarkedContentId, PlacedItem, Placement,
+    PrintFieldAttributes, PrintFieldRole, PrintFieldState, StandardKind, StandardOwner,
+    StandardType, StructureElement, StructureTree, TableCellAttributes, UserProperty,
 };
 pub use thumbnail::{thumbnail_with, Thumbnail};
 pub use viewer_preferences::{

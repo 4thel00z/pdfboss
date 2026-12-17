@@ -780,7 +780,7 @@ fn cmd_info(file: &Path, password: &str) -> Result<(), String> {
             print!(
                 "{}",
                 info_text(&Info {
-                    version: Some(doc.version()),
+                    version: Some(doc.effective_version()),
                     encrypted: false,
                     sizes: Some(&sizes),
                     meta: Some(&doc.metadata()),

@@ -9,6 +9,8 @@ use crate::date::Date;
 use crate::destination::{destination_with, named_destination_with, Destination};
 use crate::document::Page;
 use crate::embedded_file::{bytes_entry, file_spec_with, FileSpec};
+use crate::form::Quadding;
+use crate::geom::Point;
 use crate::geom::Rect;
 use crate::hash::FastSet;
 use crate::object::{decode_text_string, Dict, ObjRef, Object};
@@ -459,6 +461,102 @@ pub struct Annotation {
     pub additional_actions: Vec<TriggeredAction>,
 }
 
+/// An annotation with additional subtype entries. Common entries, including
+/// the markup text and intent, remain on [`Annotation`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct DetailedAnnotation {
+    pub annotation: Annotation,
+    /// `None` for subtypes not listed in [`AnnotationDetails`].
+    pub details: Option<AnnotationDetails>,
+}
+
+/// Additional entries read by [`detailed_annotations_with`].
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum AnnotationDetails {
+    Caret(Caret),
+    FreeText(FreeText),
+    Redact(Redaction),
+}
+
+/// The symbol associated with a caret (ISO 32000-1 §12.5.6.11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CaretSymbol {
+    #[default]
+    None,
+    /// `/P`: a new paragraph.
+    Paragraph,
+}
+
+/// Caret annotation entries (ISO 32000-1 §12.5.6.11).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Caret {
+    /// `/RD`: differences from `/Rect`, in PDF order, not a rectangle.
+    pub rectangle_differences: Option<[f32; 4]>,
+    /// `/Sy`, defaulting to `/None`.
+    pub symbol: CaretSymbol,
+}
+
+/// The callout line of a free text annotation (ISO 32000-1 §12.5.6.6).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CalloutLine {
+    pub start: Point,
+    pub knee: Option<Point>,
+    pub end: Point,
+}
+
+/// Border effect dictionary (ISO 32000-1 §12.5.4).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum BorderEffect {
+    /// `/S /S`: use the border style without an additional effect.
+    #[default]
+    Solid,
+    /// `/S /C`: the cloudy effect, with `/I` defaulting to zero.
+    Cloudy { intensity: f32 },
+}
+
+/// Free text annotation entries (ISO 32000-1 §12.5.6.6). See [`Markup`]
+/// for `/RC` and `/IT` (the default intent is `FreeText`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FreeText {
+    /// `/DA` operator bytes; absent for a missing or malformed string.
+    pub default_appearance: Option<Vec<u8>>,
+    /// `/Q`, defaulting to left justification.
+    pub quadding: Quadding,
+    /// `/DS` default style string.
+    pub default_style: Option<String>,
+    /// `/CL`: two or three points in default user space.
+    pub callout: Option<CalloutLine>,
+    /// `/BE`, defaulting to no additional effect.
+    pub border_effect: BorderEffect,
+    /// `/RD`: differences from `/Rect` in PDF order.
+    pub rectangle_differences: Option<[f32; 4]>,
+    /// `/BS` border style dictionary, with its entries as written.
+    pub border_style: Option<Dict>,
+    /// `/LE` line ending name, defaulting to `None`.
+    pub line_ending: String,
+}
+
+/// Redaction annotation entries (ISO 32000-1 §12.5.6.23). Reading these
+/// entries neither removes page content nor applies an overlay.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Redaction {
+    /// `/QuadPoints` grouped in file order. Without it the region is `/Rect`.
+    pub quad_points: Option<Vec<[Point; 4]>>,
+    /// `/IC` interior colour components.
+    pub interior_color: Option<Vec<f32>>,
+    /// `/RO` form XObject by reference, never interpreted.
+    pub overlay_appearance: Option<ObjRef>,
+    /// `/OverlayText`, decoded even when an overlay appearance is present.
+    pub overlay_text: Option<String>,
+    /// `/Repeat`, false by default.
+    pub repeat: bool,
+    /// `/DA` operator bytes for the overlay text.
+    pub default_appearance: Option<Vec<u8>>,
+    /// `/Q`, defaulting to left justification.
+    pub quadding: Quadding,
+}
+
 /// The annotations of `page`'s `/Annots` array in order, each read as
 /// [`Annotation`]. An item that is no dictionary or names no `/Subtype` is
 /// skipped; a missing or malformed `/Annots` reads as empty. `trailer` is
@@ -470,6 +568,60 @@ pub async fn annotations_with<S: AsyncObjectSource>(
     trailer: &Dict,
     page: &Page,
 ) -> Vec<Annotation> {
+    collect_annotations(src, trailer, page, |annotation, _| {
+        std::future::ready(annotation)
+    })
+    .await
+}
+
+/// Like [`annotations_with`], with the additional entries of caret, free
+/// text and redaction annotations. No appearance is painted or applied.
+///
+/// Covers ISO 32000-1 §12.5.6.6, §12.5.6.11 and §12.5.6.23.
+pub async fn detailed_annotations_with<S: AsyncObjectSource>(
+    src: &S,
+    trailer: &Dict,
+    page: &Page,
+) -> Vec<DetailedAnnotation> {
+    collect_annotations(src, trailer, page, |annotation, dict| async move {
+        let entries = Entries { src, dict: &dict };
+        let details = match annotation.subtype.as_str() {
+            "Caret" => Some(AnnotationDetails::Caret(
+                read_caret(&entries, annotation.rect).await,
+            )),
+            "FreeText" => Some(AnnotationDetails::FreeText(
+                read_free_text(&entries, annotation.rect).await,
+            )),
+            "Redact" => Some(AnnotationDetails::Redact(read_redaction(&entries).await)),
+            _ => None,
+        };
+        DetailedAnnotation {
+            annotation,
+            details,
+        }
+    })
+    .await
+}
+
+impl crate::Document {
+    /// Reads a page's [`DetailedAnnotation`] values in annotation order.
+    pub fn detailed_annotations(&self, page: &Page) -> Vec<DetailedAnnotation> {
+        crate::block_on(detailed_annotations_with(
+            &crate::Immediate(self),
+            &self.xref().trailer,
+            page,
+        ))
+    }
+}
+
+// Both readers resolve each annotation dictionary once. The ordinary reader
+// does not fetch any extra subtype entries (in particular, the /RO stream).
+async fn collect_annotations<S: AsyncObjectSource, T, F: std::future::Future<Output = T>>(
+    src: &S,
+    trailer: &Dict,
+    page: &Page,
+    finish: impl Fn(Annotation, Dict) -> F,
+) -> Vec<T> {
     let Some(entry) = page.dict().get("Annots") else {
         return Vec::new();
     };
@@ -481,11 +633,12 @@ pub async fn annotations_with<S: AsyncObjectSource>(
         let Some(dict) = resolved_dict(src, item).await else {
             continue;
         };
-        let Some(subtype) = dict.get_name("Subtype") else {
+        let entries = Entries { src, dict: &dict };
+        let Some(Object::Name(subtype)) = entries.value("Subtype").await else {
             continue;
         };
-        let subtype = subtype.0.clone();
-        annotations.push(read_annotation(src, trailer, item.as_ref(), &dict, subtype).await);
+        let annotation = read_annotation(src, trailer, item.as_ref(), &dict, subtype.0).await;
+        annotations.push(finish(annotation, dict).await);
     }
     annotations
 }
@@ -633,13 +786,153 @@ async fn number_array<S: AsyncObjectSource>(src: &S, value: Option<&Object>) -> 
     let items = array.as_array()?;
     let mut numbers = Vec::with_capacity(items.len());
     for item in items {
-        let number = src.resolve(item).await.ok()?.as_f64()?;
+        let number = src.resolve(item).await.ok()?.as_f64()? as f32;
         if !number.is_finite() {
             return None;
         }
-        numbers.push(number as f32);
+        numbers.push(number);
     }
     Some(numbers)
+}
+
+/// The four nonnegative differences must leave a positive inner rectangle.
+///
+/// Covers ISO 32000-1 §12.5.6.6 and §12.5.6.11.
+async fn rectangle_differences<S: AsyncObjectSource>(
+    entries: &Entries<'_, S>,
+    rect: Option<Rect>,
+) -> Option<[f32; 4]> {
+    let values: [f32; 4] = number_array(entries.src, entries.dict.get("RD"))
+        .await?
+        .try_into()
+        .ok()?;
+    if values.iter().any(|&v| v < 0.0) {
+        return None;
+    }
+    if let Some(rect) = rect {
+        if values[0] + values[2] >= rect.width() || values[1] + values[3] >= rect.height() {
+            return None;
+        }
+    }
+    Some(values)
+}
+
+/// Covers ISO 32000-1 §12.5.6.11.
+async fn read_caret<S: AsyncObjectSource>(entries: &Entries<'_, S>, rect: Option<Rect>) -> Caret {
+    Caret {
+        rectangle_differences: rectangle_differences(entries, rect).await,
+        symbol: entries
+            .named("Sy", |name| (name == "P").then_some(CaretSymbol::Paragraph))
+            .await
+            .unwrap_or_default(),
+    }
+}
+
+/// Covers ISO 32000-1 §12.5.6.6 and §12.5.6.23.
+async fn read_quadding<S: AsyncObjectSource>(entries: &Entries<'_, S>) -> Quadding {
+    entries
+        .value("Q")
+        .await
+        .and_then(|q| Quadding::from_int(q.as_int()?))
+        .unwrap_or_default()
+}
+
+/// Covers ISO 32000-1 §12.5.4 and §12.5.6.6.
+async fn read_border_effect<S: AsyncObjectSource>(entries: &Entries<'_, S>) -> BorderEffect {
+    let Some(Object::Dict(dict)) = entries.value("BE").await else {
+        return BorderEffect::Solid;
+    };
+    let effect = Entries {
+        src: entries.src,
+        dict: &dict,
+    };
+    if effect.named("S", |name| Some(name == "C")).await != Some(true) {
+        return BorderEffect::Solid;
+    }
+    let intensity = effect
+        .value("I")
+        .await
+        .and_then(|i| i.as_f64())
+        .filter(|i| (0.0..=2.0).contains(i))
+        .unwrap_or_default() as f32;
+    BorderEffect::Cloudy { intensity }
+}
+
+/// Covers ISO 32000-1 §12.5.6.6.
+async fn read_free_text<S: AsyncObjectSource>(
+    entries: &Entries<'_, S>,
+    rect: Option<Rect>,
+) -> FreeText {
+    let callout = match number_array(entries.src, entries.dict.get("CL"))
+        .await
+        .as_deref()
+    {
+        Some(&[x1, y1, x2, y2]) => Some(CalloutLine {
+            start: Point::new(x1, y1),
+            knee: None,
+            end: Point::new(x2, y2),
+        }),
+        Some(&[x1, y1, x2, y2, x3, y3]) => Some(CalloutLine {
+            start: Point::new(x1, y1),
+            knee: Some(Point::new(x2, y2)),
+            end: Point::new(x3, y3),
+        }),
+        _ => None,
+    };
+    FreeText {
+        default_appearance: bytes_entry(entries.src, entries.dict, "DA").await,
+        quadding: read_quadding(entries).await,
+        default_style: entries.text("DS").await,
+        callout,
+        border_effect: read_border_effect(entries).await,
+        rectangle_differences: rectangle_differences(entries, rect).await,
+        border_style: match entries.value("BS").await {
+            Some(Object::Dict(dict)) => Some(dict),
+            _ => None,
+        },
+        line_ending: entries
+            .named("LE", |name| Some(name.to_string()))
+            .await
+            .unwrap_or_else(|| "None".to_string()),
+    }
+}
+
+/// Covers ISO 32000-1 §12.5.6.23.
+async fn read_redaction<S: AsyncObjectSource>(entries: &Entries<'_, S>) -> Redaction {
+    let quad_points = number_array(entries.src, entries.dict.get("QuadPoints"))
+        .await
+        .filter(|v| !v.is_empty() && v.len() % 8 == 0)
+        .map(|v| {
+            v.as_chunks::<8>()
+                .0
+                .iter()
+                .map(|q| std::array::from_fn(|i| Point::new(q[i * 2], q[i * 2 + 1])))
+                .collect()
+        });
+    let interior_color = number_array(entries.src, entries.dict.get("IC"))
+        .await
+        .filter(|v| matches!(v.len(), 0 | 1 | 3 | 4) && v.iter().all(|c| (0.0..=1.0).contains(c)));
+    let overlay_appearance = match entries.value("RO").await {
+        Some(Object::Stream(stream)) => {
+            let form = Entries {
+                src: entries.src,
+                dict: &stream.dict,
+            };
+            form.named("Subtype", |name| (name == "Form").then_some(()))
+                .await
+                .and_then(|_| entries.dict.get("RO")?.as_ref())
+        }
+        _ => None,
+    };
+    Redaction {
+        quad_points,
+        interior_color,
+        overlay_appearance,
+        overlay_text: entries.text("OverlayText").await,
+        repeat: entries.flag("Repeat").await.unwrap_or(false),
+        default_appearance: bytes_entry(entries.src, entries.dict, "DA").await,
+        quadding: read_quadding(entries).await,
+    }
 }
 
 /// The `/Border` array: three numbers and an optional dash array.
@@ -1137,6 +1430,217 @@ mod tests {
         assert_eq!(circle.rich_contents.as_deref(), Some("from a stream"));
         assert_eq!(circle.reply_type, ReplyType::Reply);
         assert_eq!(circle.title, None);
+    }
+
+    // Covers ISO 32000-1 §12.5.6.11.
+    #[test]
+    fn reads_caret_differences_and_symbol() {
+        let doc = doc(
+            "/Annots 10 0 R",
+            &[
+                (
+                    10,
+                    "[11 0 R null << /Subtype /Caret >> << /Subtype /Text /Sy /P >>]",
+                ),
+                (
+                    11,
+                    "<< /Subtype 12 0 R /Rect [20 10 0 0] /RD 13 0 R /Sy 14 0 R >>",
+                ),
+                (12, "/Caret"),
+                (13, "[4 15 0 R 2 1]"),
+                (14, "/P"),
+                (15, "3.5"),
+            ],
+            &[],
+        );
+        let page = doc.page(0).unwrap();
+        let all = doc.detailed_annotations(&page);
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].annotation.object, Some(r(11)));
+        assert_eq!(
+            all[0].details,
+            Some(AnnotationDetails::Caret(Caret {
+                rectangle_differences: Some([4.0, 3.5, 2.0, 1.0]),
+                symbol: CaretSymbol::Paragraph,
+            }))
+        );
+        assert_eq!(
+            all[1].details,
+            Some(AnnotationDetails::Caret(Caret::default()))
+        );
+        assert_eq!(all[2].details, None);
+        assert_eq!(
+            all.into_iter().map(|a| a.annotation).collect::<Vec<_>>(),
+            doc.annotations(&page)
+        );
+    }
+
+    // Covers ISO 32000-1 §12.5.6.6.
+    #[test]
+    fn reads_free_text_callouts_and_style() {
+        let doc = doc(
+            "/Annots [10 0 R << /Subtype /FreeText /DA (0 g) /CL [1 2 3 4] >>]",
+            &[
+                (
+                    10,
+                    "<< /Subtype /FreeText /Rect [20 20 80 50] /DA 11 0 R /Q 12 0 R \
+                /RC 13 0 R /DS 14 0 R /CL 15 0 R /IT /FreeTextCallout /BE 16 0 R \
+                /RD [3 2 1 0] /BS 17 0 R /LE 18 0 R >>",
+                ),
+                (11, "(/F1 12 Tf 0 g)"),
+                (12, "2"),
+                (14, "(color:blue)"),
+                (15, "[1 12 0 R 9 10 20 20]"),
+                (16, "<< /S 19 0 R /I 20 0 R >>"),
+                (17, "<< /W 2 >>"),
+                (18, "/OpenArrow"),
+                (19, "/C"),
+                (20, "1.5"),
+            ],
+            &[(13, "", b"<p>note</p>")],
+        );
+        let all = doc.detailed_annotations(&doc.page(0).unwrap());
+        let markup = all[0].annotation.markup.as_ref().unwrap();
+        assert_eq!(markup.rich_contents.as_deref(), Some("<p>note</p>"));
+        assert_eq!(markup.intent.as_deref(), Some("FreeTextCallout"));
+        let Some(AnnotationDetails::FreeText(text)) = &all[0].details else {
+            panic!()
+        };
+        assert_eq!(
+            text.default_appearance.as_deref(),
+            Some(&b"/F1 12 Tf 0 g"[..])
+        );
+        assert_eq!(text.quadding, Quadding::Right);
+        assert_eq!(text.default_style.as_deref(), Some("color:blue"));
+        assert_eq!(
+            text.callout,
+            Some(CalloutLine {
+                start: Point::new(1.0, 2.0),
+                knee: Some(Point::new(9.0, 10.0)),
+                end: Point::new(20.0, 20.0),
+            })
+        );
+        assert_eq!(text.border_effect, BorderEffect::Cloudy { intensity: 1.5 });
+        assert_eq!(text.rectangle_differences, Some([3.0, 2.0, 1.0, 0.0]));
+        assert_eq!(
+            text.border_style.as_ref().unwrap().get("W"),
+            Some(&Object::Int(2))
+        );
+        assert_eq!(text.line_ending, "OpenArrow");
+        let Some(AnnotationDetails::FreeText(plain)) = &all[1].details else {
+            panic!()
+        };
+        assert_eq!(
+            plain.callout,
+            Some(CalloutLine {
+                start: Point::new(1.0, 2.0),
+                knee: None,
+                end: Point::new(3.0, 4.0),
+            })
+        );
+        assert_eq!(plain.quadding, Quadding::Left);
+        assert_eq!(plain.border_effect, BorderEffect::Solid);
+        assert_eq!(plain.line_ending, "None");
+    }
+
+    // Covers ISO 32000-1 §12.5.6.23.
+    #[test]
+    fn reads_redaction_regions_and_overlay_data() {
+        let doc = doc(
+            "/Annots [10 0 R << /Subtype /Redact /Rect [1 2 3 4] >>]",
+            &[
+                (
+                    10,
+                    "<< /Subtype /Redact /Rect [0 0 30 30] /QuadPoints 11 0 R /IC 12 0 R \
+                /RO 13 0 R /OverlayText 14 0 R /Repeat 15 0 R /DA 16 0 R /Q 17 0 R >>",
+                ),
+                (11, "[17 0 R 2 3 2 3 4 1 4 10 20 30 20 30 25 10 25]"),
+                (12, "[0 0.5 17 0 R]"),
+                (14, "<FEFF00580059>"),
+                (15, "true"),
+                (16, "(/F2 8 Tf)"),
+                (17, "1"),
+            ],
+            &[(
+                13,
+                "/Type /XObject /Subtype /Form /BBox [0 0 10 10]",
+                b"q Q",
+            )],
+        );
+        let all = doc.detailed_annotations(&doc.page(0).unwrap());
+        assert_eq!(
+            all[0].details,
+            Some(AnnotationDetails::Redact(Redaction {
+                quad_points: Some(vec![
+                    [
+                        Point::new(1.0, 2.0),
+                        Point::new(3.0, 2.0),
+                        Point::new(3.0, 4.0),
+                        Point::new(1.0, 4.0)
+                    ],
+                    [
+                        Point::new(10.0, 20.0),
+                        Point::new(30.0, 20.0),
+                        Point::new(30.0, 25.0),
+                        Point::new(10.0, 25.0)
+                    ],
+                ]),
+                interior_color: Some(vec![0.0, 0.5, 1.0]),
+                overlay_appearance: Some(r(13)),
+                overlay_text: Some("XY".to_string()),
+                repeat: true,
+                default_appearance: Some(b"/F2 8 Tf".to_vec()),
+                quadding: Quadding::Centered,
+            }))
+        );
+        assert_eq!(all[1].annotation.rect, Some(Rect::new(1.0, 2.0, 3.0, 4.0)));
+        assert_eq!(
+            all[1].details,
+            Some(AnnotationDetails::Redact(Redaction::default()))
+        );
+    }
+
+    // Covers ISO 32000-1 §12.5.6.6, §12.5.6.11 and §12.5.6.23.
+    #[test]
+    fn malformed_annotation_details_fall_back_per_entry() {
+        let doc = doc(
+            "/Annots [<< /Subtype /Caret /RD [-1 0 1 0] /Sy /Invalid >> \
+            << /Subtype /Caret /Rect [0 0 4 5] /RD [2 1 2 1] >> \
+            << /Subtype /FreeText /DA 42 /Q 3 /DS /Name /CL [0 0 4 4 8] /RD [0 1 2] \
+               /BE << /S /C /I 100 >> /BS 42 /LE [ /None ] >> \
+            << /Subtype /Redact /QuadPoints [0 0 1 0 1 1 0 1 2] /IC [0 0] /RO 10 0 R \
+               /OverlayText /Name /Repeat 1 /DA false /Q -1 >> \
+            << /Subtype /Redact /QuadPoints [0 0 1 0 1 1 0 /Bad] /IC [2] /RO 11 0 R >>]",
+            &[(11, "<< /Subtype /Form >>")],
+            &[(10, "/Subtype /Image", b"x")],
+        );
+        let all = doc.detailed_annotations(&doc.page(0).unwrap());
+        assert_eq!(all.len(), 5);
+        for caret in &all[..2] {
+            assert_eq!(
+                caret.details,
+                Some(AnnotationDetails::Caret(Caret::default()))
+            );
+        }
+        assert_eq!(
+            all[2].details,
+            Some(AnnotationDetails::FreeText(FreeText {
+                default_appearance: None,
+                quadding: Quadding::Left,
+                default_style: None,
+                callout: None,
+                border_effect: BorderEffect::Cloudy { intensity: 0.0 },
+                rectangle_differences: None,
+                border_style: None,
+                line_ending: "None".to_string(),
+            }))
+        );
+        for redact in &all[3..] {
+            assert_eq!(
+                redact.details,
+                Some(AnnotationDetails::Redact(Redaction::default()))
+            );
+        }
     }
 
     /// A text annotation replying with a state model and state reads both;

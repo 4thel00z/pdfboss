@@ -120,13 +120,17 @@ fn parse_version(data: &[u8]) -> (u8, u8) {
 fn try_parse_version(data: &[u8]) -> Option<(u8, u8)> {
     let window = &data[..data.len().min(1024)];
     let pos = memchr::memmem::find(window, b"%PDF-")?;
-    let rest = &window[pos + 5..];
+    let (version, _) = version_prefix(&window[pos + 5..])?;
+    Some(version)
+}
+
+fn version_prefix(rest: &[u8]) -> Option<((u8, u8), usize)> {
     let (major, used) = read_version_component(rest)?;
     if rest.get(used) != Some(&b'.') {
         return None;
     }
-    let (minor, _) = read_version_component(&rest[used + 1..])?;
-    Some((major, minor))
+    let (minor, digits) = read_version_component(&rest[used + 1..])?;
+    Some(((major, minor), used + 1 + digits))
 }
 
 /// Reads a run of 1–3 ASCII digits as a `u8`, returning the value and the
@@ -152,6 +156,29 @@ fn normalize_rotation(deg: i32) -> i32 {
     } else {
         0
     }
+}
+
+/// Catalog version override (ISO 32000-1 §7.7.2 and Annex I.2). Only a
+/// version name later than the header raises the effective version.
+pub async fn effective_version_with<S: AsyncObjectSource>(
+    src: &S,
+    trailer: &Dict,
+    header: (u8, u8),
+) -> (u8, u8) {
+    let Some(root) = trailer.get("Root") else {
+        return header;
+    };
+    let Some(dict) = crate::tree::resolved_dict(src, root).await else {
+        return header;
+    };
+    let entries = Entries { src, dict: &dict };
+    let declared = entries
+        .named("Version", |name| {
+            let (version, used) = version_prefix(name.as_bytes())?;
+            (used == name.len()).then_some(version)
+        })
+        .await;
+    header.max(declared.unwrap_or(header))
 }
 
 impl Document {
@@ -254,6 +281,15 @@ impl Document {
     /// The PDF version from the header, e.g. `(1, 7)`.
     pub fn version(&self) -> (u8, u8) {
         self.version
+    }
+
+    /// The header version raised by a later catalog `/Version`, if present.
+    pub fn effective_version(&self) -> (u8, u8) {
+        block_on(effective_version_with(
+            &Immediate(self),
+            &self.xref.trailer,
+            self.version,
+        ))
     }
 
     /// Raw bytes of the loaded file.
@@ -594,6 +630,18 @@ impl Document {
         ))
     }
 
+    /// Visible named pages and invisible page templates (ISO 32000-1 §12.7.6).
+    pub fn named_pages(&self) -> Vec<crate::names::NamedPage> {
+        let pages = std::iter::once_with(|| self.pages())
+            .flatten()
+            .map(|p| p.obj_ref);
+        block_on(crate::names::named_pages_with(
+            &Immediate(self),
+            &self.xref.trailer,
+            pages,
+        ))
+    }
+
     /// Every named destination of the document, sorted by name.
     pub fn named_destinations(&self) -> Vec<(Vec<u8>, crate::destination::Destination)> {
         block_on(crate::destination::named_destinations_with(
@@ -730,6 +778,16 @@ impl Document {
         block_on(crate::article::page_beads_with(&Immediate(self), page))
     }
 
+    /// Size of one page user unit in points. Page boxes stay in user space.
+    pub fn user_unit(&self, page: &Page) -> f64 {
+        block_on(page.user_unit_with(&Immediate(self)))
+    }
+
+    /// The page's declared annotation tab order, if recognized.
+    pub fn tab_order(&self, page: &Page) -> Option<TabOrder> {
+        block_on(page.tab_order_with(&Immediate(self)))
+    }
+
     /// A page's presentation entries (ISO 32000-1 §12.4.4), `None` when
     /// the page has neither `/Dur` nor a `/Trans` dictionary.
     pub fn presentation(&self, page: &Page) -> Option<crate::presentation::Presentation> {
@@ -847,6 +905,15 @@ impl Document {
         }
         let ranges = self.page_labels()?;
         Some(crate::page_label::page_label(&ranges, index))
+    }
+
+    /// Catalog collection, including the schema and embedded file items
+    /// (ISO 32000-1 §12.3.5 and §7.11.6). Absent for ordinary documents.
+    pub fn collection(&self) -> Option<crate::embedded_file::Collection> {
+        block_on(crate::embedded_file::collection_with(
+            &Immediate(self),
+            &self.xref.trailer,
+        ))
     }
 
     /// The document-level embedded files (ISO 32000-1 §7.11.4): every entry
@@ -1267,6 +1334,14 @@ pub struct Page {
     obj_ref: Option<ObjRef>,
 }
 
+/// Annotation navigation order declared by a page's `/Tabs` (ISO 32000-1 §7.7.3.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabOrder {
+    Row,
+    Column,
+    Structure,
+}
+
 impl Page {
     /// Builds a page from already-resolved attributes.
     ///
@@ -1405,6 +1480,35 @@ impl Page {
         } else {
             (w, h)
         }
+    }
+
+    /// Resolve the non-inheritable `/UserUnit` in multiples of 1/72 inch.
+    /// Missing or invalid values default to 1 (ISO 32000-1 §7.7.3.3).
+    pub async fn user_unit_with<S: AsyncObjectSource>(&self, src: &S) -> f64 {
+        Entries {
+            src,
+            dict: &self.dict,
+        }
+        .value("UserUnit")
+        .await
+        .and_then(|o| o.as_f64())
+        .filter(|unit| unit.is_finite() && *unit > 0.0)
+        .unwrap_or(1.0)
+    }
+
+    /// Read `/Tabs` without reordering the annotations (ISO 32000-1 §7.7.3.3).
+    pub async fn tab_order_with<S: AsyncObjectSource>(&self, src: &S) -> Option<TabOrder> {
+        Entries {
+            src,
+            dict: &self.dict,
+        }
+        .named("Tabs", |name| match name {
+            "R" => Some(TabOrder::Row),
+            "C" => Some(TabOrder::Column),
+            "S" => Some(TabOrder::Structure),
+            _ => None,
+        })
+        .await
     }
 
     /// The raw page dictionary.
@@ -2050,6 +2154,41 @@ mod tests {
         );
     }
 
+    // Covers ISO 32000-1 §7.7.3.3. Neither entry inherits from /Pages.
+    #[test]
+    fn page_units_and_tab_order_are_local_to_the_leaf() {
+        for (entries, unit, order) in [
+            ("", 1.0, None),
+            ("/UserUnit 2.5 /Tabs /R", 2.5, Some(TabOrder::Row)),
+            (
+                "/UserUnit 4 0 R /Tabs 5 0 R",
+                3.0,
+                Some(TabOrder::Structure),
+            ),
+            ("/UserUnit 0 /Tabs /C", 1.0, Some(TabOrder::Column)),
+            ("/UserUnit -3 /Tabs /Unknown", 1.0, None),
+            ("/UserUnit (3) /Tabs (R)", 1.0, None),
+        ] {
+            let mut b = PdfBuilder::new();
+            b.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+            b.object(
+                2,
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /UserUnit 8 /Tabs /S >>",
+            );
+            b.object(
+                3,
+                &format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 20] {entries} >>"),
+            );
+            b.object(4, "3");
+            b.object(5, "/S");
+            let doc = Document::load(b.build(1)).unwrap();
+            let page = doc.page(0).unwrap();
+            assert_eq!(doc.user_unit(&page), unit, "{entries}");
+            assert_eq!(doc.tab_order(&page), order, "{entries}");
+            assert_eq!(page.size(), (10.0, 20.0));
+        }
+    }
+
     /// `/BleedBox`, `/TrimBox` and `/ArtBox` are not in ISO 32000 Table 30's
     /// inheritable set: a value on a `/Pages` node must not leak into its
     /// leaves, which read their spec default (the crop box) instead.
@@ -2168,6 +2307,29 @@ mod tests {
         b.object(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>");
         let doc = Document::load(b.build(1)).unwrap();
         assert_eq!(doc.page_count(), 1, "implausible /Count is rejected");
+    }
+
+    // Covers ISO 32000-1 §7.7.2 and Annex I.2.
+    #[test]
+    fn catalog_version_can_only_raise_the_header_version() {
+        for (entry, expected) in [
+            ("/1.3", (1, 7)),
+            ("/1.10", (1, 10)),
+            ("/2.0", (2, 0)),
+            ("/2.0junk", (1, 7)),
+            ("/256.0", (1, 7)),
+            ("/2", (1, 7)),
+            ("(2.0)", (1, 7)),
+            ("3 0 R", (1, 7)),
+            ("2 0 R", (2, 0)),
+        ] {
+            let mut b = PdfBuilder::new();
+            b.object(1, &format!("<< /Type /Catalog /Version {entry} >>"));
+            b.object(2, "/2.0");
+            let doc = Document::load(b.build(1)).unwrap();
+            assert_eq!(doc.version(), (1, 7));
+            assert_eq!(doc.effective_version(), expected, "{entry}");
+        }
     }
 
     // Covers ISO 32000-1 §7.5.2 and Annex I.

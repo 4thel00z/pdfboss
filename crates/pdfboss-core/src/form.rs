@@ -770,7 +770,7 @@ async fn read_field<S: AsyncObjectSource>(
         .unwrap_or_default();
     let value = match entries.value("V").await.or(inherited.value) {
         // A text field's value may be a stream since PDF 1.5 (§12.7.4.3);
-        // its data is the text.
+        // Decode the stream before interpreting its text (ISO 32000-1 §7.9.3).
         Some(Object::Stream(stream)) if field_type == Some(FieldType::Text) => {
             src.stream_data(&stream).await.ok().map(Object::String)
         }
@@ -1493,6 +1493,18 @@ mod tests {
         assert!(all.password() && all.file_select() && all.do_not_spell_check());
         assert!(all.do_not_scroll() && all.comb() && all.rich_text());
         assert!(!all.multiline());
+    }
+
+    // ISO 32000-1 §7.9.3: the byte order mark is in the decoded stream.
+    #[test]
+    fn text_stream_decodes_filters_before_utf16() {
+        let fields = doc_with_stream(
+            "/AcroForm << /Fields [5 0 R] >>",
+            &[(5, "<< /T (essay) /FT /Tx /V 6 0 R >>")],
+            (6, "/Filter /ASCIIHexDecode", b"FEFF004103A9>"),
+        )
+        .form_fields();
+        assert_eq!(fields[0].text().as_deref(), Some("AΩ"));
     }
 
     /// Since PDF 1.5 the value may be a stream; its data is the text.

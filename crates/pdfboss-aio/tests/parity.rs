@@ -43,7 +43,7 @@ fn outline_doc() -> Vec<u8> {
     let mut b = PdfBuilder::new();
     b.object(
         1,
-        "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R /Lang (en-US) \
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R /Lang (en-US) /Version /2.0 \
          /Extensions << /ADBE << /BaseVersion /1.7 /ExtensionLevel 3 >> >> \
          /ViewerPreferences << /Direction /R2L /HideToolbar true /PrintPageRange [1 1] >> \
          /AcroForm << /Fields [9 0 R] /NeedAppearances true /SigFlags 1 /DA (/Helv 0 Tf 0 g) /Q 2 >> \
@@ -61,7 +61,7 @@ fn outline_doc() -> Vec<u8> {
     b.object(
         3,
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
-         /PieceInfo << /Scanner << /LastModified (D:20230601120000Z) >> >> /Thumb 12 0 R \
+         /PieceInfo << /Scanner << /LastModified (D:20230601120000Z) >> >> /Thumb 12 0 R /UserUnit 2.5 /Tabs /R \
          /B [14 0 R] /Dur 5 /Trans << /S /Split /Dm /V /M /O /D 3.5 >> \
          /VP [ << /Type /Viewport /BBox [0 0 612 792] /Name (Map) \
          /Measure << /Subtype /RL /R (1in = 1ft) /X [ << /U (ft) /C 0.0139 >> ] \
@@ -138,13 +138,18 @@ fn names_doc() -> Vec<u8> {
     let mut b = PdfBuilder::new();
     b.object(
         1,
-        "<< /Type /Catalog /Pages 2 0 R /Names 5 0 R /Dests << /Old [3 0 R /FitB] >> >>",
+        "<< /Type /Catalog /Pages 2 0 R /Names 5 0 R /Dests << /Old [3 0 R /FitB] >> \
+         /Collection << /Schema << /Title << /Subtype /S /N (Label) >> >> /D (a.txt) >> >>",
     );
     b.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
-    b.object(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>");
+    b.object(
+        3,
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+         /Annots [<< /Subtype /Caret /Rect [0 0 16 16] /Sy /P >>] >>",
+    );
     b.object(
         5,
-        "<< /Dests 6 0 R /EmbeddedFiles << /Names [(a.txt) 9 0 R] >> >>",
+        "<< /Dests 6 0 R /Pages << /Names [(front) 3 0 R] >> /EmbeddedFiles << /Names [(a.txt) 9 0 R] >> >>",
     );
     b.object(6, "<< /Kids [7 0 R 8 0 R] >>");
     b.object(
@@ -155,7 +160,10 @@ fn names_doc() -> Vec<u8> {
         8,
         "<< /Limits [(C) (C)] /Names [(C) [3 0 R /XYZ 0 0 null]] >>",
     );
-    b.object(9, "<< /Type /Filespec /F (a.txt) /EF << /F 11 0 R >> >>");
+    b.object(
+        9,
+        "<< /Type /Filespec /F (a.txt) /EF << /F 11 0 R >> /CI << /Title (Article) >> >>",
+    );
     b.stream(
         11,
         "/Type /EmbeddedFile /Subtype /text#2Fplain /Params << /Size 5 >>",
@@ -218,12 +226,25 @@ async fn documents_agree_on_objects_streams_metadata_and_pages() {
         let sync_doc = Document::load(data.clone()).unwrap();
         let doc = AsyncDocument::from_bytes(data).await.unwrap();
         assert_eq!(doc.version(), sync_doc.version(), "{name}: version");
+        let effective = doc.effective_version().await;
+        assert_eq!(
+            effective,
+            sync_doc.effective_version(),
+            "{name}: catalog version"
+        );
+        if name == "outline" {
+            assert_eq!(effective, (2, 0));
+        }
         assert_eq!(doc.page_count(), sync_doc.page_count(), "{name}: pages");
         assert_eq!(
             doc.metadata().await.unwrap(),
             sync_doc.metadata(),
             "{name}: metadata"
         );
+        let named_pages = doc.named_pages().await;
+        assert_eq!(named_pages, sync_doc.named_pages(), "{name}: named pages");
+        assert_eq!(named_pages.len(), usize::from(name == "names"));
+
         for tree in NameTree::ALL {
             assert_eq!(
                 doc.names(tree).await,
@@ -244,6 +265,10 @@ async fn documents_agree_on_objects_streams_metadata_and_pages() {
             "{name}: named destinations"
         );
         assert_eq!(doc.outline().await, sync_doc.outline(), "{name}: outline");
+        // Covers ISO 32000-1 §12.3.5 and §7.11.6.
+        let collection = doc.collection().await;
+        assert_eq!(collection.is_some(), name == "names");
+        assert_eq!(collection, sync_doc.collection(), "{name}: collection");
         let files = doc.embedded_files().await;
         assert_eq!(files, sync_doc.embedded_files(), "{name}: embedded files");
         for file in &files {
@@ -370,6 +395,9 @@ async fn documents_agree_on_objects_streams_metadata_and_pages() {
         for index in 0..doc.page_count() {
             let page = doc.page(index).unwrap();
             let sync_page = sync_doc.page(index).unwrap();
+            assert_eq!(doc.user_unit(&page).await, sync_doc.user_unit(&sync_page));
+            assert_eq!(doc.tab_order(&page).await, sync_doc.tab_order(&sync_page));
+
             assert_eq!(
                 doc.presentation(&page).await,
                 sync_doc.presentation(&sync_page),
@@ -456,6 +484,11 @@ async fn documents_agree_on_objects_streams_metadata_and_pages() {
                 doc.annotations(&page).await,
                 sync_doc.annotations(&sync_page),
                 "{name}: page {index} annotations"
+            );
+            assert_eq!(
+                doc.detailed_annotations(&page).await,
+                sync_doc.detailed_annotations(&sync_page),
+                "{name}: page {index} annotation details"
             );
             assert_eq!(
                 doc.page_additional_actions(&page).await,

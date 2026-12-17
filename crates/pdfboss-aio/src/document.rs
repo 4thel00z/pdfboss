@@ -843,6 +843,17 @@ impl AsyncDocument {
         self.inner.version
     }
 
+    /// The header version raised by a later catalog `/Version`, if present.
+    /// Unlike [`Self::version`], this may fetch the catalog.
+    pub async fn effective_version(&self) -> (u8, u8) {
+        pdfboss_core::document::effective_version_with(
+            self,
+            &self.inner.xref.trailer,
+            self.version(),
+        )
+        .await
+    }
+
     /// The linearization parameter dictionary (ISO 32000-1 Annex F.3) as
     /// written, read from the header window at open: the sync document's
     /// `linearization`, without another fetch.
@@ -1529,6 +1540,12 @@ impl AsyncDocument {
         pdfboss_core::named_destination_with(self, &self.inner.xref.trailer, name).await
     }
 
+    /// Visible named pages and invisible page templates (ISO 32000-1 §12.7.6).
+    pub async fn named_pages(&self) -> Vec<pdfboss_core::NamedPage> {
+        let pages = self.inner.pages.get().into_iter().flatten().map(|p| p.r);
+        pdfboss_core::named_pages_with(self, &self.inner.xref.trailer, pages).await
+    }
+
     /// Every named destination, sorted by name: the async twin of the sync
     /// document's `named_destinations`.
     pub async fn named_destinations(&self) -> Vec<(Vec<u8>, pdfboss_core::Destination)> {
@@ -1619,6 +1636,16 @@ impl AsyncDocument {
         pdfboss_core::page_beads_with(self, page).await
     }
 
+    /// Size of one page user unit in points. Page boxes stay in user space.
+    pub async fn user_unit(&self, page: &Page) -> f64 {
+        page.user_unit_with(self).await
+    }
+
+    /// The page's declared annotation tab order, if recognized.
+    pub async fn tab_order(&self, page: &Page) -> Option<pdfboss_core::TabOrder> {
+        page.tab_order_with(self).await
+    }
+
     /// A page's presentation entries (ISO 32000-1 §12.4.4): the async twin
     /// of the sync document's `presentation`.
     pub async fn presentation(&self, page: &Page) -> Option<pdfboss_core::Presentation> {
@@ -1641,6 +1668,12 @@ impl AsyncDocument {
     /// the async twin of the sync document's `annotations`.
     pub async fn annotations(&self, page: &Page) -> Vec<pdfboss_core::Annotation> {
         pdfboss_core::annotations_with(self, &self.inner.xref.trailer, page).await
+    }
+
+    /// The annotations in page order with Caret, FreeText and Redact entries.
+    /// This reads redaction instructions without applying them.
+    pub async fn detailed_annotations(&self, page: &Page) -> Vec<pdfboss_core::DetailedAnnotation> {
+        pdfboss_core::detailed_annotations_with(self, &self.inner.xref.trailer, page).await
     }
 
     /// The actions a page's `/AA` dictionary fires (ISO 32000-1 §12.6.3):
@@ -1690,6 +1723,12 @@ impl AsyncDocument {
         }
         let ranges = self.page_labels().await?;
         Some(pdfboss_core::page_label(&ranges, index))
+    }
+
+    /// Catalog collection, including the schema and embedded file items
+    /// (ISO 32000-1 §12.3.5 and §7.11.6). Absent for ordinary documents.
+    pub async fn collection(&self) -> Option<pdfboss_core::Collection> {
+        pdfboss_core::collection_with(self, &self.inner.xref.trailer).await
     }
 
     /// The document-level embedded files (ISO 32000-1 §7.11.4): the async
