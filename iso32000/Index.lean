@@ -98,9 +98,14 @@ def parseReference (part : Option Nat) (s : String) : Option Ref :=
       match s.front.isDigit, parseDotted s with
       | true, some (path, _) =>
         match path with
-        | chapter :: _ => if 1 ≤ chapter && chapter ≤ 14 then some (.clause path) else none
+        | [chapter] => if 1 ≤ chapter && chapter ≤ 14 then some (.clause path) else none
+        | _ :: _ :: _ => some (.clause path)
         | [] => none
       | _, _ => none
+
+-- Keep unknown dotted references for the gate, but do not mistake a year for a chapter.
+#guard parseReference (some 1) " 15.2" == some (.clause [15, 2])
+#guard parseReference none " 2008" == none
 
 /-- The text of a comment line without its leader (`///`, `//!`, `//`, `#`,
 `*`), so a reference wrapped onto the next line can be read. -/
