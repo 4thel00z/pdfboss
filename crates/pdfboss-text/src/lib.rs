@@ -12,6 +12,7 @@ use pdfboss_core::{
 };
 
 pub use extract::{ExtractReport, FontCache, SkipCause, SkippedText, SkippedTextKind};
+pub use font::{CidFontDescriptor, CidPanose};
 pub use pdfboss_core::{
     AttributeObject, LanguageTag, MarkedContentId, Point, Rect, StandardKind, StandardOwner,
     StandardType, StructureElement,
