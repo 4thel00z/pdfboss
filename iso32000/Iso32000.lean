@@ -8,3 +8,4 @@ import Iso32000.Gate
 import Iso32000.Reference.ASCIIHex
 import Iso32000.Reference.ASCII85
 import Iso32000.Reference.RunLength
+import Iso32000.Reference.Tiff8

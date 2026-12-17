@@ -1,10 +1,11 @@
 //! Differential vectors for the ASCIIHexDecode (ISO 32000-1 §7.4.2),
-//! ASCII85Decode (ISO 32000-1 §7.4.3) and RunLengthDecode (ISO 32000-1 §7.4.5)
-//! filters. The expected outputs come from the executable Lean references in
+//! ASCII85Decode (ISO 32000-1 §7.4.3), the 8-bit TIFF predictor (ISO 32000-1
+//! §7.4.4.4) and RunLengthDecode (ISO 32000-1 §7.4.5).
+//! The expected outputs come from the executable Lean references in
 //! `iso32000/Iso32000/Reference/`, whose decode-after-encode theorems the Lean
 //! kernel has checked; `make iso32000-vectors` rewrites the files.
 
-use pdfboss_core::filters::{ascii85, ascii_hex, run_length};
+use pdfboss_core::filters::{ascii85, ascii_hex, predictor, run_length};
 use std::path::PathBuf;
 
 struct Vector {
@@ -88,6 +89,17 @@ fn ascii_hex_matches_the_lean_reference() {
 #[test]
 fn ascii85_matches_the_lean_reference() {
     check("ascii85.txt", ascii85::decode);
+}
+
+// Covers ISO 32000-1 §7.4.4.4.
+#[test]
+fn tiff8_matches_the_lean_reference() {
+    check("tiff8.txt", |input| {
+        let [colors, columns, deltas @ ..] = input else {
+            panic!("missing TIFF vector parameters");
+        };
+        predictor::apply(deltas, 2, usize::from(*colors), 8, usize::from(*columns))
+    });
 }
 
 // Covers ISO 32000-1 §7.4.5.
