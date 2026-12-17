@@ -212,13 +212,21 @@ pub async fn page_spans_and_rulings_with<S: AsyncObjectSource>(
     structure: Option<&StructureTree>,
     order: ReadingOrder,
 ) -> (Vec<TextSpan>, Vec<Ruling>, ExtractReport) {
-    match order {
+    let (mut spans, rulings, report) = match order {
         ReadingOrder::Content => content_order_with(src, page, fonts, oc).await,
         ReadingOrder::StructureTree => {
             structure_tree_order_with(src, page, fonts, oc, structure).await
         }
         ReadingOrder::Geometric => geometric_order_with(src, page, fonts, oc).await,
+    };
+    // Covers ISO 32000-1 §14.9.2.3. Apply the catalog default last, after marked
+    // content and structure elements. An explicit empty /Lang still wins.
+    if let Some(language) = page.document_language() {
+        for span in &mut spans {
+            span.lang.get_or_insert_with(|| language.to_owned());
+        }
     }
+    (spans, rulings, report)
 }
 
 /// The page's spans as the content stream emits them: the walk with no

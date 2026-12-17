@@ -97,6 +97,7 @@ struct PageRec {
     rotate: i32,
     resources: Dict,
     dict: Dict,
+    document_language: Option<Arc<str>>,
 }
 
 /// Attributes inherited down the page tree (ISO 32000 §7.7.3.4).
@@ -506,7 +507,26 @@ impl Document {
             resources: rec.resources.clone(),
             dict: rec.dict.clone(),
             obj_ref: rec.obj_ref,
+            document_language: rec.document_language.clone(),
         })
+    }
+
+    /// The printing trap status from the information dictionary, defaulting to Unknown.
+    pub fn trapped(&self) -> crate::Trapped {
+        block_on(crate::trapped_with(Immediate(self), &self.xref.trailer))
+    }
+
+    /// The catalog's decoded XML metadata packet, without interpreting it.
+    pub fn xmp_metadata(&self) -> Result<Option<Vec<u8>>> {
+        block_on(crate::xmp_metadata_with(
+            Immediate(self),
+            &self.xref.trailer,
+        ))
+    }
+
+    /// XML metadata for a component such as a page or XObject dictionary.
+    pub fn metadata_stream(&self, owner: &Dict) -> Result<Option<Vec<u8>>> {
+        block_on(crate::metadata_stream_with(Immediate(self), owner))
     }
 
     /// Document metadata from the trailer `/Info` dictionary (lenient:
@@ -677,6 +697,11 @@ impl Document {
             &Immediate(self),
             &self.xref.trailer,
         ))
+    }
+
+    /// Read a multi-language text array, preserving the order of alternatives.
+    pub fn multi_language_text(&self, value: &Object) -> Option<crate::MultiLanguageText> {
+        block_on(crate::multi_language_text_with(&Immediate(self), value))
     }
 
     /// The language the catalog declares for the document's text
@@ -852,6 +877,15 @@ impl Document {
         ))
     }
 
+    /// Read the catalog's signature references as data. This neither verifies
+    /// signatures nor enforces the declared transforms.
+    pub fn permission_references(&self) -> Option<crate::PermissionReferences> {
+        block_on(crate::permission_references_with(
+            &Immediate(self),
+            &self.xref.trailer,
+        ))
+    }
+
     /// The permission handlers of the catalog's `/Perms` dictionary (ISO
     /// 32000-1 §12.8.4), `None` without one.
     pub fn permission_handlers(&self) -> Option<crate::permission::PermissionHandlers> {
@@ -877,6 +911,19 @@ impl Document {
             &Immediate(self),
             &self.xref.trailer,
         ))
+    }
+
+    /// XFA packet references in document order, without decoding their XML.
+    pub fn xfa_packets(&self) -> Vec<crate::XfaPacket> {
+        block_on(crate::xfa_packets_with(
+            &Immediate(self),
+            &self.xref.trailer,
+        ))
+    }
+
+    /// Decode one packet without interpreting its content.
+    pub fn xfa_packet_data(&self, packet: &crate::XfaPacket) -> Result<Vec<u8>> {
+        block_on(crate::xfa_packet_data_with(&Immediate(self), packet))
     }
 
     /// The document's interactive form dictionary (ISO 32000-1 §12.7.2),
@@ -966,9 +1013,18 @@ impl Document {
         let Ok(catalog) = self.resolve(root) else {
             return pages;
         };
-        let Some(tree_root) = catalog.as_dict().and_then(|d| d.get("Pages")) else {
+        let Some(catalog) = catalog.as_dict() else {
             return pages;
         };
+        let Some(tree_root) = catalog.get("Pages") else {
+            return pages;
+        };
+        // Share the catalog default across pages and document seeds (ISO 32000-1 §14.9.2.3).
+        let document_language: Option<Arc<str>> = block_on(crate::language::catalog_language_with(
+            &Immediate(self),
+            catalog,
+        ))
+        .map(Arc::from);
         let mut visited: FastSet<ObjRef> = FastSet::default();
         let mut stack: Vec<(Object, Inherited, usize)> =
             vec![(tree_root.clone(), Inherited::default(), 0)];
@@ -1031,6 +1087,7 @@ impl Document {
                         bleed,
                         trim,
                         art,
+                        document_language.clone(),
                     ));
                 }
             }
@@ -1183,6 +1240,7 @@ fn make_page_rec(
     bleed_box: Option<Rect>,
     trim_box: Option<Rect>,
     art_box: Option<Rect>,
+    document_language: Option<Arc<str>>,
 ) -> PageRec {
     let page = Page::from_tree_attrs(
         0,
@@ -1206,6 +1264,7 @@ fn make_page_rec(
         rotate: page.rotate,
         resources: page.resources,
         dict: page.dict,
+        document_language,
     }
 }
 
@@ -1332,6 +1391,7 @@ pub struct Page {
     pub resources: Dict,
     dict: Dict,
     obj_ref: Option<ObjRef>,
+    document_language: Option<Arc<str>>,
 }
 
 /// Annotation navigation order declared by a page's `/Tabs` (ISO 32000-1 §7.7.3.3).
@@ -1382,6 +1442,7 @@ impl Page {
             resources,
             dict,
             obj_ref,
+            document_language: None,
         }
     }
 
@@ -1442,7 +1503,22 @@ impl Page {
             resources: resources.unwrap_or_default(),
             dict,
             obj_ref,
+            document_language: None,
         }
+    }
+
+    /// Attaches the catalog's default language to a separately constructed page.
+    /// [`Document::page`] supplies it automatically.
+    #[must_use]
+    pub fn with_document_language(mut self, language: Option<Arc<str>>) -> Self {
+        self.document_language = language;
+        self
+    }
+
+    /// The catalog's `/Lang` default for text with no more specific language
+    /// (ISO 32000-1 §14.9.2.3). This is not a page dictionary entry.
+    pub fn document_language(&self) -> Option<&str> {
+        self.document_language.as_deref()
     }
 
     /// The page's indirect object reference, when the page came from an

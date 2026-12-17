@@ -381,11 +381,10 @@ pub struct TextSpan {
     /// element above it. A description, not a replacement: `text` stays
     /// what was shown.
     pub alt: Option<String>,
-    /// The language of the span's text (ISO 32000-1 §14.9.2): the `/Lang`
-    /// of the innermost marked-content sequence it was shown inside that
-    /// declares one, else, under [`ReadingOrder::StructureTree`], the
-    /// `/Lang` of the nearest structure element above it. `None` leaves the
-    /// document's own language, `Document::language`.
+    /// The effective `/Lang` (ISO 32000-1 §14.9.2.3): the innermost marked-content
+    /// sequence declaring one, then the nearest structure element declaring
+    /// one under [`ReadingOrder::StructureTree`], then the catalog default.
+    /// An explicit empty string stops inheritance. `None` means none was supplied.
     pub lang: Option<String>,
     /// The expansion of the abbreviation or acronym the span shows (ISO
     /// 32000-1 §14.9.5): the `/E` of the innermost marked-content sequence
@@ -2959,6 +2958,85 @@ mod tests {
         assert_eq!(spans[1].lang.as_deref(), Some("de"));
         assert_eq!(spans[2].lang, None);
         assert_eq!(doc.language(), None);
+    }
+
+    // Covers ISO 32000-1 §14.9.2.3.
+    #[test]
+    fn catalog_language_follows_marked_content_and_structure() {
+        let content = b"BT /F1 12 Tf 72 720 Td \
+            /P << /MCID 0 /Lang (fr) >> BDC (sequence) Tj \
+                /Span << /Lang () >> BDC (unknown) Tj EMC EMC \
+            /P << /MCID 2 >> BDC (paragraph) Tj EMC \
+            /P << /MCID 1 >> BDC (ancestor) Tj EMC (plain) Tj ET";
+        let doc = tagged_doc(content, "", |b| {
+            b.object(
+                1,
+                "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 10 0 R /Lang (en) >>",
+            );
+            b.object(
+                11,
+                "<< /Type /StructElem /S /Document /P 10 0 R /K [13 0 R 14 0 R] /Lang (it) >>",
+            );
+            b.object(
+                13,
+                "<< /Type /StructElem /S /P /P 11 0 R /Pg 3 0 R /K [0 2] /Lang (de) >>",
+            );
+        });
+        let page = doc.page(0).unwrap();
+        let spans = extract_spans(&doc, &page, ReadingOrder::StructureTree).unwrap();
+        assert_eq!(
+            texts(&spans),
+            ["sequence", "unknown", "paragraph", "ancestor", "plain"]
+        );
+        assert_eq!(spans[0].lang.as_deref(), Some("fr"));
+        assert_eq!(spans[1].lang.as_deref(), Some(""));
+        assert_eq!(spans[2].lang.as_deref(), Some("de"));
+        assert_eq!(spans[3].lang.as_deref(), Some("it"));
+        assert_eq!(spans[4].lang.as_deref(), Some("en"));
+    }
+
+    // Covers ISO 32000-1 §14.9.2.3.
+    #[test]
+    fn empty_structure_language_blocks_the_catalog_default() {
+        let doc = tagged_doc(TWO_COLUMNS, "", |b| {
+            b.object(
+                1,
+                "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 10 0 R /Lang (en) >>",
+            );
+            b.object(
+                13,
+                "<< /Type /StructElem /S /P /P 11 0 R /Pg 3 0 R /K [0 2] /Lang () >>",
+            );
+        });
+        let page = doc.page(0).unwrap();
+        let spans = extract_spans(&doc, &page, ReadingOrder::StructureTree).unwrap();
+        assert_eq!(texts(&spans), ["L1", "L2", "R1", "R2"]);
+        assert_eq!(spans[0].lang.as_deref(), Some(""));
+        assert_eq!(spans[1].lang.as_deref(), Some(""));
+        assert_eq!(spans[2].lang.as_deref(), Some("en"));
+        assert_eq!(spans[3].lang.as_deref(), Some("en"));
+    }
+
+    // Covers ISO 32000-1 §14.9.2.3.
+    #[test]
+    fn untagged_pages_reuse_the_catalog_language_in_every_order() {
+        let content =
+            b"BT /F1 12 Tf 72 720 Td (plain) Tj /Span << /Lang (fr) >> BDC (bonjour) Tj EMC ET";
+        let doc = tagged_doc(content, "", |b| {
+            b.object(1, "<< /Type /Catalog /Pages 2 0 R /Lang 6 0 R >>");
+            b.object(6, "(en-US)");
+        });
+        let fork = doc.fork();
+        let page = fork.page(0).unwrap();
+        let src = Counting::new(&fork);
+        for order in ReadingOrder::ALL {
+            let spans = block_on(extract_spans_with(&src, &page, None, None, order)).unwrap();
+            assert_eq!(texts(&spans), ["plain", "bonjour"]);
+            assert_eq!(spans[0].lang.as_deref(), Some("en-US"));
+            assert_eq!(spans[1].lang.as_deref(), Some("fr"));
+        }
+        assert_eq!(src.resolutions(1), 0);
+        assert_eq!(src.resolutions(6), 0);
     }
 
     /// The attribute objects of a span's element and ancestors travel with

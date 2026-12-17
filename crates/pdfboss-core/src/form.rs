@@ -127,6 +127,11 @@ pub struct InteractiveForm {
     pub xfa: bool,
 }
 
+async fn acro_form_dict<S: AsyncObjectSource>(src: &S, trailer: &Dict) -> Option<Dict> {
+    let catalog = resolved_dict(src, trailer.get("Root")?).await?;
+    resolved_dict(src, catalog.get("AcroForm")?).await
+}
+
 /// The catalog's `/AcroForm` dictionary (ISO 32000-1 §12.7.2), `None` when
 /// the catalog has none. Indirect values are followed; an entry of the
 /// wrong type reads as absent.
@@ -136,8 +141,7 @@ pub async fn interactive_form_with<S: AsyncObjectSource>(
     src: &S,
     trailer: &Dict,
 ) -> Option<InteractiveForm> {
-    let catalog = resolved_dict(src, trailer.get("Root")?).await?;
-    let dict = resolved_dict(src, catalog.get("AcroForm")?).await?;
+    let dict = acro_form_dict(src, trailer).await?;
     let entries = Entries { src, dict: &dict };
     let fields = references(entries.value("Fields").await.as_ref());
     let calculation_order = references(entries.value("CO").await.as_ref());
@@ -174,6 +178,86 @@ pub async fn interactive_form_with<S: AsyncObjectSource>(
         quadding,
         xfa,
     })
+}
+
+/// One stream of the form's `/XFA` resource (ISO 32000-1 §12.7.8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XfaPacket {
+    /// The packet name from the array, or `None` for a single XDP stream.
+    pub name: Option<String>,
+    /// The indirect reference as stored in the form or packet array.
+    pub stream: ObjRef,
+}
+
+/// Lists the form's XFA streams in XDP order, including repeated packets.
+/// Malformed pairs and an unpaired final name are skipped. Stream filters
+/// run only when [`xfa_packet_data_with`] is called.
+///
+/// Covers ISO 32000-1 §12.7.8.
+pub async fn xfa_packets_with<S: AsyncObjectSource>(src: &S, trailer: &Dict) -> Vec<XfaPacket> {
+    let Some(form) = acro_form_dict(src, trailer).await else {
+        return Vec::new();
+    };
+    let Some(xfa) = form.get("XFA") else {
+        return Vec::new();
+    };
+    let items = match (xfa, src.resolve(xfa).await) {
+        (Object::Ref(stream), Ok(Object::Stream(_))) => {
+            return vec![XfaPacket {
+                name: None,
+                stream: *stream,
+            }];
+        }
+        (_, Ok(Object::Array(items))) => items,
+        _ => return Vec::new(),
+    };
+    let mut packets = Vec::new();
+    // Resolving a stream can copy its encoded bytes. Check each reference once.
+    let mut streams = crate::hash::FastMap::default();
+    for [name, entry] in items.as_chunks::<2>().0 {
+        let Some(stream) = entry.as_ref() else {
+            continue;
+        };
+        let Ok(Object::String(name)) = src.resolve(name).await else {
+            continue;
+        };
+        let valid = match streams.get(&stream) {
+            Some(&valid) => valid,
+            None => {
+                let valid = matches!(src.resolve(entry).await, Ok(Object::Stream(_)));
+                streams.insert(stream, valid);
+                valid
+            }
+        };
+        if valid {
+            packets.push(XfaPacket {
+                name: Some(decode_text_string(&name)),
+                stream,
+            });
+        }
+    }
+    packets
+}
+
+/// Decodes one XFA stream to bytes without interpreting XML or running scripts.
+///
+/// # Errors
+///
+/// Returns an error if the reference does not resolve to a stream or its
+/// filters cannot be decoded.
+///
+/// Covers ISO 32000-1 §12.7.8.
+pub async fn xfa_packet_data_with<S: AsyncObjectSource>(
+    src: &S,
+    packet: &XfaPacket,
+) -> crate::Result<Vec<u8>> {
+    match src.resolve(&Object::Ref(packet.stream)).await? {
+        Object::Stream(stream) => crate::decoded_stream_data_with(src, &stream).await,
+        other => Err(crate::Error::TypeMismatch {
+            expected: "stream",
+            found: crate::document::type_name(&other),
+        }),
+    }
 }
 
 /// The type of a terminal field (`/FT`, ISO 32000-1 §12.7.3, Table 220).
@@ -1268,6 +1352,103 @@ mod tests {
         assert_eq!(odd.fields, Vec::new());
         assert_eq!(odd.quadding, None);
         assert_eq!(odd.signature_flags, SignatureFlags::default());
+    }
+
+    // Covers ISO 32000-1 §12.7.8.
+    #[test]
+    fn xfa_single_stream_returns_the_whole_decoded_xdp() {
+        let document = doc_with_stream(
+            "/AcroForm << /Fields [] /XFA 4 0 R >>",
+            &[(5, "/ASCIIHexDecode")],
+            (4, "/Filter 5 0 R", b"EFBBBF3C7864703A7864702F3E0A>"),
+        );
+        let packets = document.xfa_packets();
+        assert_eq!(
+            packets,
+            [super::XfaPacket {
+                name: None,
+                stream: r(4)
+            }]
+        );
+        assert_eq!(
+            document.xfa_packet_data(&packets[0]).unwrap(),
+            b"\xef\xbb\xbf<xdp:xdp/>\n"
+        );
+    }
+
+    // Covers ISO 32000-1 §12.7.8.
+    #[test]
+    fn xfa_packet_array_preserves_order_and_decodes_only_the_requested_stream() {
+        let mut b = PdfBuilder::new();
+        b.object(1, "<< /Type /Catalog /Pages 2 0 R /AcroForm 3 0 R >>");
+        b.object(2, "<< /Type /Pages /Kids [] /Count 0 >>");
+        b.object(3, "<< /Fields [] /XFA 4 0 R >>");
+        b.object(
+            4,
+            "[(preamble) 8 0 R 5 0 R 7 0 R (datasets) 6 0 R (datasets) 6 0 R]",
+        );
+        b.object(5, "(template)");
+        b.stream(6, "", b"\xff\xfe<\0d\0/\0>\0");
+        b.stream(7, "/Filter /DCTDecode", b"not XML");
+        b.stream(8, "", b"<xdp:xdp>");
+        let document = Document::load(b.build(1)).unwrap();
+        let packets = document.xfa_packets();
+        assert_eq!(
+            packets
+                .iter()
+                .map(|p| (p.name.as_deref(), p.stream))
+                .collect::<Vec<_>>(),
+            [
+                (Some("preamble"), r(8)),
+                (Some("template"), r(7)),
+                (Some("datasets"), r(6)),
+                (Some("datasets"), r(6)),
+            ]
+        );
+        assert_eq!(document.xfa_packet_data(&packets[0]).unwrap(), b"<xdp:xdp>");
+        assert!(matches!(
+            document.xfa_packet_data(&packets[1]),
+            Err(crate::Error::UnsupportedFilter(_))
+        ));
+        assert_eq!(
+            document.xfa_packet_data(&packets[2]).unwrap(),
+            b"\xff\xfe<\0d\0/\0>\0"
+        );
+    }
+
+    // Covers ISO 32000-1 §12.7.8.
+    #[test]
+    fn xfa_skips_malformed_pairs_without_shifting_packet_boundaries() {
+        for extra in [
+            "",
+            "/AcroForm << >>",
+            "/AcroForm << /XFA (wrong) >>",
+            "/AcroForm << /XFA 99 0 R >>",
+        ] {
+            assert!(doc(extra, &[]).xfa_packets().is_empty());
+        }
+        let document = doc_with_stream(
+            "/AcroForm << /Fields [] /XFA [/name 4 0 R (direct) 1 (dict) 5 0 R \
+             (missing) 99 0 R (cycle) 6 0 R (datasets) 4 0 R (tail)] >>",
+            &[(5, "<< >>"), (6, "6 0 R")],
+            (4, "", b"<datasets/>"),
+        );
+        let packets = document.xfa_packets();
+        assert_eq!(
+            packets,
+            [super::XfaPacket {
+                name: Some("datasets".into()),
+                stream: r(4)
+            }]
+        );
+        let wrong = super::XfaPacket {
+            name: None,
+            stream: r(5),
+        };
+        assert!(matches!(
+            document.xfa_packet_data(&wrong),
+            Err(crate::Error::TypeMismatch { .. })
+        ));
     }
 
     /// A root field with its single widget merged into it (Table 220's

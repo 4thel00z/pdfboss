@@ -24,6 +24,7 @@ pub mod legal;
 pub mod lexer;
 pub mod linearization;
 pub mod measure;
+pub mod metadata;
 pub mod names;
 pub mod object;
 pub mod objstm;
@@ -78,18 +79,20 @@ pub use embedded_file::{
 pub use error::{Error, Result};
 pub use extension::{extensions_with, DeveloperExtension};
 pub use form::{
-    form_fields_with, interactive_form_with, AppearanceCharacteristics, ButtonKind,
-    CaptionPosition, ChoiceOption, DefaultAppearance, FieldFlags, FieldType, FormField,
-    InteractiveForm, Quadding, Signature, SignatureFlags, Widget,
+    form_fields_with, interactive_form_with, xfa_packet_data_with, xfa_packets_with,
+    AppearanceCharacteristics, ButtonKind, CaptionPosition, ChoiceOption, DefaultAppearance,
+    FieldFlags, FieldType, FormField, InteractiveForm, Quadding, Signature, SignatureFlags, Widget,
+    XfaPacket,
 };
 pub use geom::{Matrix, Point, Rect};
 pub use hash::{FastMap, FastSet, FxHasher};
-pub use language::{language_with, LanguageTag};
+pub use language::{language_with, multi_language_text_with, LanguageTag, MultiLanguageText};
 pub use legal::{legal_attestation_with, LegalAttestation};
 pub use linearization::{linearization_dictionary, Linearization};
 pub use measure::{
     measure_from, viewports_with, FractionFormat, LabelPosition, Measure, NumberFormat, Viewport,
 };
+pub use metadata::{metadata_stream_with, trapped_with, xmp_metadata_with, Trapped};
 pub use names::{
     name_tree_root_with, named_pages_with, named_with, names_with, NameTree, NamedPage,
     NamedPageKind,
@@ -99,7 +102,11 @@ pub use oc::{optional_content_groups_with, OcEvent, OcGroup, OcState, OcUsage};
 pub use outline::{outline_with, OutlineItem};
 pub use output_intent::{output_intents_with, OutputIntent};
 pub use page_label::{page_label, page_labels_with, LabelStyle, PageLabel};
-pub use permission::{permission_handlers_with, PermissionHandlers};
+pub use permission::{
+    permission_handlers_with, permission_references_with, signature_references_with,
+    FieldMdpAction, PermissionHandlers, PermissionReferences, SignatureReference, TransformParams,
+    UsageRights,
+};
 pub use piece_info::{document_piece_info_with, piece_info_with, PagePiece};
 pub use presentation::{
     presentation_with, Dimension, Motion, Presentation, Transition, TransitionDirection,

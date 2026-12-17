@@ -171,6 +171,7 @@ fn parse_length(text: &str) -> Option<f32> {
 /// appear in output only when a caller provides them, keeping builds
 /// reproducible.
 pub use pdfboss_core::Date;
+pub use pdfboss_core::Trapped;
 
 /// Document information written to the `/Info` dictionary. Every field is
 /// optional; an all-`None` value writes no dictionary at all.
@@ -522,7 +523,7 @@ impl Pdf {
         let xmp_ref = match metadata {
             Some(meta) => {
                 let packet = crate::xmp::packet(&meta);
-                if let Some(info) = info_dict(meta) {
+                if let Some(info) = meta.into_info_dict(None) {
                     let info_ref = w.put(Object::Dict(info));
                     w.set_info(info_ref);
                 }
@@ -623,37 +624,40 @@ fn name(text: &str) -> Name {
     Name(text.to_string())
 }
 
-/// Builds the `/Info` dictionary, or `None` when every field is `None`.
-///
-/// Covers ISO 32000-1 §14.3.3.
-fn info_dict(meta: Metadata) -> Option<Dict> {
-    let mut dict = Dict::new();
-    let texts = [
-        ("Title", meta.title),
-        ("Author", meta.author),
-        ("Subject", meta.subject),
-        ("Keywords", meta.keywords),
-        ("Creator", meta.creator),
-        ("Producer", meta.producer),
-    ];
-    for (key, value) in texts {
-        if let Some(value) = value {
-            dict.insert(name(key), text_string(&value));
+impl Metadata {
+    /// Build an information dictionary for [`Writer::set_info`]. Omit
+    /// `/Trapped` for `None` and return `None` for an empty dictionary.
+    ///
+    /// Covers ISO 32000-1 §14.3.3.
+    pub fn into_info_dict(self, trapped: Option<Trapped>) -> Option<Dict> {
+        let mut dict = Dict::new();
+        let texts = [
+            ("Title", self.title),
+            ("Author", self.author),
+            ("Subject", self.subject),
+            ("Keywords", self.keywords),
+            ("Creator", self.creator),
+            ("Producer", self.producer),
+        ];
+        for (key, value) in texts {
+            if let Some(value) = value {
+                dict.insert(name(key), text_string(&value));
+            }
         }
-    }
-    let dates = [
-        ("CreationDate", meta.creation_date),
-        ("ModDate", meta.modification_date),
-    ];
-    for (key, value) in dates {
-        if let Some(date) = value {
-            dict.insert(name(key), Object::String(date.to_pdf_string().into_bytes()));
+        let dates = [
+            ("CreationDate", self.creation_date),
+            ("ModDate", self.modification_date),
+        ];
+        for (key, value) in dates {
+            if let Some(date) = value {
+                dict.insert(name(key), Object::String(date.to_pdf_string().into_bytes()));
+            }
         }
+        if let Some(status) = trapped {
+            dict.insert(name("Trapped"), Object::Name(name(status.as_name())));
+        }
+        (!dict.is_empty()).then_some(dict)
     }
-    if dict.is_empty() {
-        return None;
-    }
-    Some(dict)
 }
 
 /// Default MIME type for an [`Attachment`] whose `mime` is `None`.
@@ -993,6 +997,27 @@ pub(crate) fn text_string(value: &str) -> Object {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Covers ISO 32000-1 §14.3.3.
+    #[test]
+    fn trapped_round_trips_as_a_name_in_the_info_dictionary() {
+        assert!(Metadata::default().into_info_dict(None).is_none());
+        for status in [Trapped::True, Trapped::False, Trapped::Unknown] {
+            let dict = Metadata::default().into_info_dict(Some(status)).unwrap();
+            assert_eq!(dict.get_name("Trapped").unwrap().0, status.as_name());
+            let mut w = Writer::new(WriteOptions::default());
+            let info = w.put(Object::Dict(dict));
+            w.set_info(info);
+            let mut catalog = Dict::new();
+            catalog.insert(name("Type"), Object::Name(name("Catalog")));
+            let root = w.put(Object::Dict(catalog));
+            let bytes = w.finish(root).unwrap();
+            assert_eq!(
+                pdfboss_core::Document::load(bytes).unwrap().trapped(),
+                status
+            );
+        }
+    }
 
     #[test]
     fn dimensions_match_the_contract() {

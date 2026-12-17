@@ -220,6 +220,69 @@ async fn digest_async(doc: &AsyncDocument, opts: ElementOpts) -> Vec<String> {
     digest
 }
 
+// Covers ISO 32000-1 §12.7.8, §12.8.2.2, §14.3.2, §14.3.3 and §14.9.2.4.
+#[tokio::test]
+async fn form_packets_permissions_and_metadata_agree() {
+    let mut b = PdfBuilder::new().trailer_extra("/Info 4 0 R");
+    b.object(
+        1,
+        "<< /Type /Catalog /Pages 2 0 R /Metadata 5 0 R \
+         /AcroForm << /Fields [] /XFA [(template) 6 0 R] >> \
+         /Perms << /DocMDP 7 0 R >> >>",
+    );
+    b.object(2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>");
+    b.object(
+        3,
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Metadata 8 0 R >>",
+    );
+    b.object(4, "<< /Trapped 9 0 R >>");
+    b.stream(5, "/Type /Metadata /Subtype /XML", b"<catalog/>");
+    b.stream(6, "/Filter /ASCIIHexDecode", b"3c782f3e>");
+    b.object(
+        7,
+        "<< /Type /Sig /Reference [<< /Type /SigRef /TransformMethod /DocMDP \
+         /TransformParams << /Type /TransformParams /P 1 /V /1.2 >> >>] >>",
+    );
+    b.stream(8, "/Type /Metadata /Subtype /XML", b"<page/>");
+    b.object(9, "/True");
+    b.object(10, "[(en) (Hello) (de) (Hallo) () (Default)]");
+    let bytes = b.build(1);
+    let sync = Document::load(bytes.clone()).unwrap();
+    let doc = AsyncDocument::from_bytes(bytes).await.unwrap();
+    assert_eq!(doc.trapped().await, pdfboss_core::Trapped::True);
+    assert_eq!(doc.trapped().await, sync.trapped());
+    assert_eq!(
+        doc.xmp_metadata().await.unwrap(),
+        sync.xmp_metadata().unwrap()
+    );
+    let page = doc.page(0).unwrap();
+    let packet = doc.metadata_stream(page.dict()).await.unwrap().unwrap();
+    assert_eq!(packet, b"<page/>");
+    assert_eq!(
+        packet,
+        sync.metadata_stream(sync.page(0).unwrap().dict())
+            .unwrap()
+            .unwrap()
+    );
+    let packets = doc.xfa_packets().await;
+    assert_eq!(packets, sync.xfa_packets());
+    assert_eq!(packets.len(), 1);
+    let data = doc.xfa_packet_data(&packets[0]).await.unwrap();
+    assert_eq!(data, b"<x/>");
+    assert_eq!(data, sync.xfa_packet_data(&packets[0]).unwrap());
+    let references = doc.permission_references().await.unwrap();
+    assert_eq!(references, sync.permission_references().unwrap());
+    assert_eq!(references.doc_mdp.len(), 1);
+    assert!(matches!(
+        references.doc_mdp[0].transform_params,
+        Some(pdfboss_core::TransformParams::DocMdp { permission: 1, .. })
+    ));
+    let alternatives = pdfboss_core::Object::Ref(ObjRef { num: 10, gen: 0 });
+    let texts = doc.multi_language_text(&alternatives).await.unwrap();
+    assert_eq!(texts, sync.multi_language_text(&alternatives).unwrap());
+    assert_eq!(texts.select("DE"), Some("Hallo"));
+}
+
 #[tokio::test]
 async fn documents_agree_on_objects_streams_metadata_and_pages() {
     for (name, data) in fixtures() {
