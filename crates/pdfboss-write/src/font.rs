@@ -106,10 +106,12 @@ impl Standard14 {
         }
     }
 
-    /// The code for `ch` in the face's encoding, scanning codes in
-    /// ascending order so a duplicated character would resolve to its lowest
-    /// code. A character the encoding lacks is an [`Error::Unencodable`].
+    /// Use the assigned WinAnsi bullet, not one of its fallback codes
+    /// (ISO 32000-1 Annex D.2). Otherwise prefer the lowest matching code.
     fn encode_char(self, ch: char) -> Result<u8> {
+        if ch == '\u{2022}' && self.is_win_ansi() {
+            return Ok(0x95);
+        }
         let decode = self.decoder();
         (0u8..=255)
             .find(|&code| decode(code) == Some(ch))
@@ -222,6 +224,7 @@ mod tests {
     // Covers ISO 32000-1 Annex D.2.
     #[test]
     fn encode_ascii_and_win_ansi_specials() {
+        assert_eq!(Standard14::Helvetica.encode("\u{2022}").unwrap(), [0x95]);
         assert_eq!(Standard14::Helvetica.encode("Hi").unwrap(), b"Hi");
         assert_eq!(Standard14::TimesRoman.encode("\u{E9}").unwrap(), [0xE9]);
         assert_eq!(Standard14::Courier.encode("\u{20AC}").unwrap(), [0x80]);
