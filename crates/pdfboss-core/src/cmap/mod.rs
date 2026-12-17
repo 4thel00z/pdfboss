@@ -211,33 +211,36 @@ impl CidCmap {
 
     /// Splits the next code from `bytes` at `pos` (which must be in
     /// bounds), returning `(value, length)`. The shortest codespace range
-    /// that matches byte-wise wins; when none matches fully, the shortest
-    /// range whose first byte fits still decides the length (the code maps
-    /// to nothing and will read as notdef); when even that fails, one raw
-    /// byte is consumed. Always consumes at least one byte. With no
-    /// codespaces at all, codes are two bytes — the Type0 default this
-    /// module's callers otherwise assume.
+    /// that matches byte-wise wins. Without a full match, use the shortest
+    /// range sharing the longest prefix, even if that prefix is empty. With
+    /// no codespaces, assume two bytes. A truncated code uses only the
+    /// remaining bytes.
     ///
     /// Covers ISO 32000-1 §9.7.5.1, §9.7.6.2 and §9.7.6.3.
     pub fn code_at(&self, bytes: &[u8], pos: usize) -> (u32, u8) {
         let rest = &bytes[pos..];
-        if self.codespaces.is_empty() {
-            let n = rest.len().min(2);
-            return (code_value(&rest[..n]), n as u8);
-        }
         for cs in &self.codespaces {
             let n = usize::from(cs.len);
             if rest.len() >= n && cs.contains(&rest[..n]) {
                 return (code_value(&rest[..n]), cs.len);
             }
         }
+        // ISO 32000-1 §9.7.6.3: keep the first range with the longest prefix.
+        // Sorting by width breaks ties, including when no first byte matches.
+        let mut width = self.codespaces.first().map_or(2, |cs| usize::from(cs.len));
+        let mut longest = 0;
         for cs in &self.codespaces {
-            if cs.lo[0] <= rest[0] && rest[0] <= cs.hi[0] {
-                let n = usize::from(cs.len).min(rest.len());
-                return (code_value(&rest[..n]), n as u8);
+            let n = usize::from(cs.len);
+            let prefix = (0..n.min(rest.len()))
+                .take_while(|&i| cs.lo[i] <= rest[i] && rest[i] <= cs.hi[i])
+                .count();
+            if prefix > longest {
+                longest = prefix;
+                width = n;
             }
         }
-        (u32::from(rest[0]), 1)
+        let n = width.min(rest.len());
+        (code_value(&rest[..n]), n as u8)
     }
 
     /// The CID for a code of `len` bytes: this layer's `cidchar` singletons,
@@ -556,6 +559,79 @@ mod tests {
         assert_eq!(c.code_at(&bytes, 0), (0x41, 1));
         assert_eq!(c.code_at(&bytes, 1), (0x8140, 2));
         assert_eq!(c.code_at(&bytes, 3), (0xA1, 1));
+    }
+
+    // Covers ISO 32000-1 §9.7.6.3.
+    #[test]
+    fn invalid_lead_consumes_two_bytes_before_next_mapped_code() {
+        let c = CidCmap::parse(
+            b"1 begincodespacerange <8140> <9ffc> endcodespacerange\n\
+              1 begincidchar <8140> 633 endcidchar",
+        );
+        let bytes = [0xff, 0x81, 0x81, 0x40];
+        let (code, len) = c.code_at(&bytes, 0);
+        assert_eq!((code, len), (0xff81, 2));
+        assert_eq!(c.cid(code, len), None);
+        let (next, width) = c.code_at(&bytes, usize::from(len));
+        assert_eq!((next, width), (0x8140, 2));
+        assert_eq!(c.cid(next, width), Some(633));
+    }
+
+    // Covers ISO 32000-1 §9.7.6.3.
+    #[test]
+    fn invalid_lead_uses_shortest_codespace_regardless_of_order() {
+        let c = CidCmap::parse(
+            b"2 begincodespacerange <90000000> <90ffffff> <810000> <81ffff> endcodespacerange",
+        );
+        let bytes = [0xff, 0x01, 0x02, 0x90, 0x00, 0x00, 0x01];
+        let (code, len) = c.code_at(&bytes, 0);
+        assert_eq!((code, len), (0xff0102, 3));
+        assert_eq!(c.code_at(&bytes, usize::from(len)), (0x90000001, 4));
+        assert_eq!(rksj().code_at(&[0xff, 0x41], 0), (0xff, 1));
+    }
+
+    // Covers ISO 32000-1 §9.7.6.3.
+    #[test]
+    fn invalid_lead_consumes_only_the_remaining_bytes() {
+        let c = CidCmap::parse(b"1 begincodespacerange <90000000> <90ffffff> endcodespacerange");
+        let bytes = [0xff, 0x01, 0x02, 0x03];
+        assert_eq!(c.code_at(&bytes, 0), (0xff010203, 4));
+        assert_eq!(c.code_at(&bytes, 1), (0x010203, 3));
+        assert_eq!(c.code_at(&bytes, 2), (0x0203, 2));
+        assert_eq!(c.code_at(&bytes, 3), (0x03, 1));
+    }
+
+    fn shared_prefix_cmap() -> CidCmap {
+        CidCmap::parse(
+            b"3 begincodespacerange\n\
+              <81402010> <8140201f>\n\
+              <814010> <81401f>\n\
+              <8120> <812f>\n\
+              endcodespacerange",
+        )
+    }
+
+    // Covers ISO 32000-1 §9.7.6.3.
+    #[test]
+    fn invalid_code_uses_longest_matching_prefix() {
+        let c = shared_prefix_cmap();
+        let bytes = [0x81, 0x40, 0x20, 0xff, 0x81, 0x20];
+        let (code, len) = c.code_at(&bytes, 0);
+        assert_eq!((code, len), (0x814020ff, 4));
+        assert_eq!(c.code_at(&bytes, usize::from(len)), (0x8120, 2));
+        assert_eq!(c.code_at(&bytes[..3], 0), (0x814020, 3));
+        assert_eq!(c.code_at(&[0x81, 0x40, 0x20, 0x10], 0), (0x81402010, 4));
+    }
+
+    // Covers ISO 32000-1 §9.7.6.3.
+    #[test]
+    fn equal_partial_matches_choose_the_shorter_codespace() {
+        let c = shared_prefix_cmap();
+        let bytes = [0x81, 0x40, 0xff, 0x81, 0x2f];
+        let (code, len) = c.code_at(&bytes, 0);
+        assert_eq!((code, len), (0x8140ff, 3));
+        assert_eq!(c.code_at(&bytes, usize::from(len)), (0x812f, 2));
+        assert_eq!(c.code_at(&[0x81, 0x40, 0x1f], 0), (0x81401f, 3));
     }
 
     // Covers ISO 32000-1 §9.7.5.4.
