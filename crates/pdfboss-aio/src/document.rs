@@ -1,5 +1,5 @@
-//! The async document model: opening fetches only the file tail, the xref
-//! chain and the page-tree nodes; objects are fetched span-by-span through
+//! The async document model: opening reads the file tail, xref chain, catalog
+//! defaults and page tree. Objects are fetched span-by-span through
 //! growing windows and parsed by the sync core machinery. The whole file
 //! is never read.
 
@@ -246,6 +246,7 @@ pub(crate) struct PageRecord {
     pub(crate) art_box: Option<pdfboss_core::Rect>,
     /// Inherited `/Rotate`, raw as above.
     pub(crate) rotate: Option<i32>,
+    document_language: Option<Arc<str>>,
 }
 
 /// Attributes inherited down the page tree (ISO 32000 §7.7.3.4), carried
@@ -620,7 +621,7 @@ pub(crate) struct DocumentInner {
     /// concurrent misses may decode twice, and the first insert wins.
     pub(crate) objstms: tokio::sync::Mutex<HashMap<u32, Arc<ObjStmCache>>>,
     /// The flattened page tree, set exactly once at the end of the open
-    /// flow (fetching only catalog and tree nodes).
+    /// flow, including the catalog language shared by all pages.
     pub(crate) pages: std::sync::OnceLock<Vec<PageRecord>>,
     /// Present when the file uses the Standard security handler and opens
     /// under the empty user password; decrypts strings and stream data as
@@ -841,6 +842,17 @@ impl AsyncDocument {
     /// The PDF version from the header, e.g. `(1, 7)`.
     pub fn version(&self) -> (u8, u8) {
         self.inner.version
+    }
+
+    /// The header version raised by a later catalog `/Version`, if present.
+    /// Unlike [`Self::version`], this may fetch the catalog.
+    pub async fn effective_version(&self) -> (u8, u8) {
+        pdfboss_core::document::effective_version_with(
+            self,
+            &self.inner.xref.trailer,
+            self.version(),
+        )
+        .await
     }
 
     /// The linearization parameter dictionary (ISO 32000-1 Annex F.3) as
@@ -1432,6 +1444,21 @@ impl AsyncDocument {
         self.inner.file_len
     }
 
+    /// The printing trap status from the information dictionary, defaulting to Unknown.
+    pub async fn trapped(&self) -> pdfboss_core::Trapped {
+        pdfboss_core::trapped_with(self, &self.inner.xref.trailer).await
+    }
+
+    /// The catalog's decoded XML metadata packet, without interpreting it.
+    pub async fn xmp_metadata(&self) -> Result<Option<Vec<u8>>> {
+        Ok(pdfboss_core::xmp_metadata_with(self, &self.inner.xref.trailer).await?)
+    }
+
+    /// XML metadata for a component such as a page or XObject dictionary.
+    pub async fn metadata_stream(&self, owner: &Dict) -> Result<Option<Vec<u8>>> {
+        Ok(pdfboss_core::metadata_stream_with(self, owner).await?)
+    }
+
     /// Document metadata from the trailer `/Info` dictionary (lenient:
     /// absent or malformed entries are simply `None`), mirroring the sync
     /// document.
@@ -1529,6 +1556,12 @@ impl AsyncDocument {
         pdfboss_core::named_destination_with(self, &self.inner.xref.trailer, name).await
     }
 
+    /// Visible named pages and invisible page templates (ISO 32000-1 §12.7.6).
+    pub async fn named_pages(&self) -> Vec<pdfboss_core::NamedPage> {
+        let pages = self.inner.pages.get().into_iter().flatten().map(|p| p.r);
+        pdfboss_core::named_pages_with(self, &self.inner.xref.trailer, pages).await
+    }
+
     /// Every named destination, sorted by name: the async twin of the sync
     /// document's `named_destinations`.
     pub async fn named_destinations(&self) -> Vec<(Vec<u8>, pdfboss_core::Destination)> {
@@ -1553,6 +1586,14 @@ impl AsyncDocument {
         pdfboss_core::page_labels_with(self, &self.inner.xref.trailer).await
     }
 
+    /// Read a multi-language text array, preserving the order of alternatives.
+    pub async fn multi_language_text(
+        &self,
+        value: &Object,
+    ) -> Option<pdfboss_core::MultiLanguageText> {
+        pdfboss_core::multi_language_text_with(self, value).await
+    }
+
     /// The language the catalog declares for the document's text (ISO
     /// 32000-1 §14.9.2): the async twin of the sync document's `language`.
     pub async fn language(&self) -> Option<String> {
@@ -1569,6 +1610,16 @@ impl AsyncDocument {
     /// of the sync document's `viewer_preferences`.
     pub async fn viewer_preferences(&self) -> Option<pdfboss_core::ViewerPreferences> {
         pdfboss_core::viewer_preferences_with(self, &self.inner.xref.trailer).await
+    }
+
+    /// XFA packet references in document order, without decoding their XML.
+    pub async fn xfa_packets(&self) -> Vec<pdfboss_core::XfaPacket> {
+        pdfboss_core::xfa_packets_with(self, &self.inner.xref.trailer).await
+    }
+
+    /// Decode one packet without interpreting its content.
+    pub async fn xfa_packet_data(&self, packet: &pdfboss_core::XfaPacket) -> Result<Vec<u8>> {
+        Ok(pdfboss_core::xfa_packet_data_with(self, packet).await?)
     }
 
     /// The document's interactive form dictionary (ISO 32000-1 §12.7.2):
@@ -1619,6 +1670,16 @@ impl AsyncDocument {
         pdfboss_core::page_beads_with(self, page).await
     }
 
+    /// Size of one page user unit in points. Page boxes stay in user space.
+    pub async fn user_unit(&self, page: &Page) -> f64 {
+        page.user_unit_with(self).await
+    }
+
+    /// The page's declared annotation tab order, if recognized.
+    pub async fn tab_order(&self, page: &Page) -> Option<pdfboss_core::TabOrder> {
+        page.tab_order_with(self).await
+    }
+
     /// A page's presentation entries (ISO 32000-1 §12.4.4): the async twin
     /// of the sync document's `presentation`.
     pub async fn presentation(&self, page: &Page) -> Option<pdfboss_core::Presentation> {
@@ -1643,6 +1704,12 @@ impl AsyncDocument {
         pdfboss_core::annotations_with(self, &self.inner.xref.trailer, page).await
     }
 
+    /// The annotations in page order with Caret, FreeText and Redact entries.
+    /// This reads redaction instructions without applying them.
+    pub async fn detailed_annotations(&self, page: &Page) -> Vec<pdfboss_core::DetailedAnnotation> {
+        pdfboss_core::detailed_annotations_with(self, &self.inner.xref.trailer, page).await
+    }
+
     /// The actions a page's `/AA` dictionary fires (ISO 32000-1 §12.6.3):
     /// the async twin of the sync document's `page_additional_actions`.
     pub async fn page_additional_actions(&self, page: &Page) -> Vec<pdfboss_core::TriggeredAction> {
@@ -1660,6 +1727,12 @@ impl AsyncDocument {
     /// async twin of the sync document's `action`.
     pub async fn action(&self, value: &Object) -> Option<pdfboss_core::Action> {
         pdfboss_core::action_with(self, &self.inner.xref.trailer, value).await
+    }
+
+    /// Read the catalog's signature references as data. This neither verifies
+    /// signatures nor enforces the declared transforms.
+    pub async fn permission_references(&self) -> Option<pdfboss_core::PermissionReferences> {
+        pdfboss_core::permission_references_with(self, &self.inner.xref.trailer).await
     }
 
     /// The permission handlers of the catalog's `/Perms` dictionary (ISO
@@ -1690,6 +1763,12 @@ impl AsyncDocument {
         }
         let ranges = self.page_labels().await?;
         Some(pdfboss_core::page_label(&ranges, index))
+    }
+
+    /// Catalog collection, including the schema and embedded file items
+    /// (ISO 32000-1 §12.3.5 and §7.11.6). Absent for ordinary documents.
+    pub async fn collection(&self) -> Option<pdfboss_core::Collection> {
+        pdfboss_core::collection_with(self, &self.inner.xref.trailer).await
     }
 
     /// The document-level embedded files (ISO 32000-1 §7.11.4): the async
@@ -1756,7 +1835,8 @@ impl AsyncDocument {
             record.rotate,
             record.dict,
             record.r,
-        ))
+        )
+        .with_document_language(record.document_language))
     }
 
     /// The flattened record for the page at 0-based `index`. Consumed by
@@ -1772,8 +1852,8 @@ impl AsyncDocument {
     /// Flattens the page tree by iterative depth-first traversal of
     /// `/Kids` with a visited-reference cycle guard and a depth cap,
     /// carrying inherited `/Resources`. Any structural problem simply
-    /// truncates or skips (lenient) — this never fails. Only the catalog
-    /// and tree nodes are fetched; page content is not.
+    /// truncates or skips (lenient) — this never fails. Resolves the catalog
+    /// language with the page attributes, without fetching page content.
     async fn flatten_pages(&self) -> Vec<PageRecord> {
         let mut chain = Vec::new();
         let mut pages = Vec::new();
@@ -1783,9 +1863,16 @@ impl AsyncDocument {
         let Ok(catalog) = self.resolve_with_chain(root, &mut chain).await else {
             return pages;
         };
-        let Some(tree_root) = catalog.as_dict().and_then(|d| d.get("Pages")).cloned() else {
+        let Some(catalog) = catalog.as_dict() else {
             return pages;
         };
+        let Some(tree_root) = catalog.get("Pages").cloned() else {
+            return pages;
+        };
+        let document_language: Option<Arc<str>> =
+            pdfboss_core::language::catalog_language_with(self, catalog)
+                .await
+                .map(Arc::from);
         let mut visited: HashSet<ObjRef> = HashSet::new();
         let mut stack: Vec<(Object, InheritedAttrs, usize)> =
             vec![(tree_root, InheritedAttrs::default(), 0)];
@@ -1851,6 +1938,7 @@ impl AsyncDocument {
                         trim_box,
                         art_box,
                         rotate: inherited.rotate,
+                        document_language: document_language.clone(),
                     });
                 }
             }
@@ -2827,6 +2915,25 @@ mod tests {
             assert_eq!(doc.page_count(), expected);
             assert_eq!(doc.page_count(), sync_doc.page_count());
         }
+    }
+
+    // Covers ISO 32000-1 §14.9.2.3.
+    #[tokio::test]
+    async fn pages_share_the_catalog_language() {
+        let mut b = pdfboss_testkit::PdfBuilder::new();
+        b.object(1, "<< /Type /Catalog /Pages 2 0 R /Lang 5 0 R >>");
+        b.object(2, "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>");
+        b.object(3, "<< /Type /Page /Parent 2 0 R >>");
+        b.object(4, "<< /Type /Page /Parent 2 0 R >>");
+        b.object(5, "<FEFF00640065>");
+        let doc = AsyncDocument::from_bytes(b.build(1)).await.unwrap();
+        let first = doc.page(0).unwrap();
+        let second = doc.page(1).unwrap();
+        assert_eq!(first.document_language(), Some("de"));
+        assert!(std::ptr::eq(
+            first.document_language().unwrap(),
+            second.document_language().unwrap()
+        ));
     }
 
     #[tokio::test]

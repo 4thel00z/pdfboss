@@ -1569,7 +1569,7 @@ impl<S: AsyncObjectSource> Executor<'_, S> {
 
     /// Applies a pending `W`/`W*` clip from the painted path, if any.
     ///
-    /// Covers ISO 32000-1 §8.5.4.
+    /// Covers ISO 32000-1 §8.5.4 and §14.6.3.
     fn clip_frame(&mut self, frame: &mut Frame, polys: &[Subpath]) {
         let Some(rule) = frame.pending_clip.take() else {
             return;
@@ -4364,7 +4364,7 @@ mod tests {
 
     /// `W n` inside a hidden span still narrows the clip: clipping is
     /// graphics state carried past `EMC`, not a mark on the page.
-    // Covers ISO 32000-1 §8.11.3.2.
+    // Covers ISO 32000-1 §8.11.3.2 and §14.6.3.
     #[test]
     fn clip_from_hidden_span_still_applies() {
         let bytes = oc_doc(
@@ -4615,6 +4615,21 @@ mod tests {
         assert_eq!(px(&pix, 40, 700), WHITE, "above clip");
         assert_eq!(px(&pix, 70, 750), WHITE, "right of clip");
         assert_eq!(px(&pix, 300, 400), WHITE, "page center untouched");
+    }
+
+    // Covers ISO 32000-1 §14.6.3 and §8.5.4.
+    #[test]
+    fn marked_content_clip_survives_emc_until_graphics_restore() {
+        let content = b"20 0 80 100 re W n q \
+                        /Figure BMC /Span <<>> BDC 0 0 60 100 re W n EMC EMC \
+                        0 50 100 50 re f Q \
+                        1 0 0 rg 0 0 100 50 re f";
+        let pix = render(small_doc("", content, |_| {}), 1.0);
+        assert_eq!(px(&pix, 10, 25), WHITE, "outside the original clip");
+        assert_eq!(px(&pix, 40, 25), BLACK, "inside both clips");
+        assert_eq!(px(&pix, 80, 25), WHITE, "both EMCs preserve the inner clip");
+        assert_eq!(px(&pix, 80, 75), RED, "Q removes the inner clip");
+        assert_eq!(px(&pix, 10, 75), WHITE, "Q retains the original clip");
     }
 
     // Covers ISO 32000-1 §8.3.2.3 and §8.3.2.5.

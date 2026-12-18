@@ -67,12 +67,13 @@ def intro : List String := [
   "scope. Clause numbers follow ISO 32000-1:2008; where ISO 32000-2:2020 numbers a clause",
   "differently the row carries both.",
   "",
-  "The ledger is checked by Lean 4 on every push (`make iso32000-gate`). Six theorems in",
-  "`iso32000/Iso32000/Gate.lean` establish that every row is unique, that every clause of chapters",
-  "7 to 14 and the normative annexes has a row speaking to it, that every implemented row is cited",
-  "by both implementation code and a test in the source tree, that every incomplete row is cited by",
-  "implementation code and explains what is missing, that every other row explains itself, and that",
-  "no first-edition citation names a clause the standard does not have. They are decided by Lean's",
+  "Seven theorems in `iso32000/Iso32000/Gate.lean` check the ledger on every push",
+  "(`make iso32000-gate`). Each row must name a real clause, occur once and sit in the right",
+  "chapter. Coverage includes non-General headings through depth 3 in chapters 7 to 14 and",
+  "through depth 2 in normative annexes. An implemented row needs both code and test citations.",
+  "Other rows need a nonblank note, and incomplete rows also need code citations. The gate",
+  "checks resolved first-edition references against the outline. It does not verify the claims",
+  "in the notes or prove that the Rust implementation conforms. These checks use Lean's",
   "compiled evaluator (`native_decide`), so they trust the Lean compiler as well as its kernel; the",
   "decode-after-encode theorems of the reference filter decoders in `iso32000/Iso32000/Reference/`,",
   "whose vectors the Rust tests replay, are checked by the kernel alone. Citation counts below are",
@@ -95,19 +96,21 @@ def missingFor (f : Feature) : List String :=
   let needsNote := f.status != .implemented
   (if needsCode && (codeCitations f).isEmpty then ["no implementation comment cites it"] else []) ++
   (if needsTests && (testCitations f).isEmpty then ["no test cites it"] else []) ++
-  (if needsNote && f.note.isEmpty then ["no note explains it"] else [])
+  (if needsNote && f.note.trimAscii.isEmpty then ["no note explains it"] else [])
 
 def checkReport : List String :=
   let offenders := Gate.offenders.map fun f =>
     s!"row {f.ref.render} ({statusLabel f.status}) {f.title}: {", ".intercalate (missingFor f)}"
   let unaddressed := Gate.unaddressed.map fun h =>
     s!"clause {h.ref.render} {h.title}: no ledger row speaks to it"
+  let unknown := Gate.unknownRows.map fun f =>
+    s!"row {f.ref.render} names a clause the standard does not have"
   let dangling := Gate.danglingCitations.map fun c =>
     s!"{c.file}:{c.line}: cites {(c.ref.map Ref.render).getD "?"}, which the standard does not have"
   let duplicates := Gate.duplicateRefs.eraseDups.map fun r => s!"row {r.render} appears more than once"
   let misfiled := Gate.misfiledRows.map fun f => s!"row {f.ref.render} sits in another chapter's list"
-  let unsliced := Gate.unslicedRows.map fun f => s!"row {f.ref.render} is in no chapter list"
-  offenders ++ unaddressed ++ dangling ++ duplicates ++ misfiled ++ unsliced
+  let unsliced := Gate.unslicedRows.map fun f => s!"row {f.ref.render} must occur in exactly one chapter list"
+  offenders ++ unaddressed ++ unknown ++ dangling ++ duplicates ++ misfiled ++ unsliced
 
 end Report
 

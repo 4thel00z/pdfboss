@@ -1925,8 +1925,8 @@ impl Span {
 
     /// The language of the span's text (ISO 32000-1 14.9.2): its
     /// marked-content sequence's /Lang, else under structure-tree order the
-    /// nearest structure element's; None leaves the document's own
-    /// language.
+    /// nearest structure element's, then the catalog default. None when
+    /// no language was supplied.
     #[getter]
     fn lang(&self) -> Option<String> {
         self.inner.lang.clone()

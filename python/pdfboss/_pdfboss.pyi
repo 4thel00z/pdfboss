@@ -279,8 +279,8 @@ class Span:
         """The language of the span's text (ISO 32000-1 14.9.2): the
         ``/Lang`` of the marked-content sequence it was shown inside, else,
         under structure-tree reading order, the ``/Lang`` of the nearest
-        structure element above it; ``None`` leaves the document's own
-        ``Document.language``."""
+        structure element above it. The catalog language is the fallback.
+        ``None`` means that no language was supplied."""
 
     @property
     def expansion(self) -> str | None:

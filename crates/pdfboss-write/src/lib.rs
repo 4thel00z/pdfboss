@@ -52,7 +52,7 @@ pub use image::ImageData;
 pub use importer::Importer;
 pub use pdf::{
     Attachment, Bookmark, Date, LabelStyle, LinkAnnotation, LinkTarget, Metadata, Outline, Page,
-    PageLabel, PageLayout, PageMode, PageSize, Pdf, Viewer,
+    PageLabel, PageLayout, PageMode, PageSize, Pdf, Trapped, Viewer,
 };
 pub use sink::{AsyncByteSink, Immediate};
 pub use update::{

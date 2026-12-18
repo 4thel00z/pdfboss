@@ -284,6 +284,32 @@ class TestDocumentSpans:
 
 class TestAsyncSpans:
     @pytest.mark.asyncio
+    async def test_catalog_language_is_the_span_default(self) -> None:
+        """ISO 32000-1 §14.9.2.3: a marked sequence overrides the catalog."""
+        data = build_pdf(
+            {
+                1: b"<< /Type /Catalog /Pages 2 0 R /Lang 6 0 R >>",
+                2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                3: (
+                    b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+                    b"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"
+                ),
+                4: stream(
+                    b"",
+                    b"BT /F1 12 Tf 72 720 Td (Hello) Tj "
+                    b"/Span << /Lang (fr) >> BDC (Bonjour) Tj EMC ET",
+                ),
+                5: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+                6: b"(en-GB)",
+            }
+        )
+        sync_doc = Document(data=data)
+        doc = await AsyncDocument.from_bytes(data)
+        expected = [("Hello", "en-GB"), ("Bonjour", "fr")]
+        assert [(s.text, s.lang) for s in sync_doc.spans()] == expected
+        assert [(s.text, s.lang) async for s in doc.spans()] == expected
+
+    @pytest.mark.asyncio
     async def test_page_spans_match_sync(self, hello_pdf: Path) -> None:
         doc = await AsyncDocument.open(hello_pdf)
         spans = await doc[0].spans()

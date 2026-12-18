@@ -10,6 +10,7 @@ use crate::hash::{FastMap, FastSet};
 use crate::object::{Dict, ObjRef, Object};
 use crate::source::AsyncObjectSource;
 use crate::tree::resolved_dict;
+use crate::tree::Entries;
 
 /// Maximum number of ancestors walked from an element up to the root.
 /// Deeper ancestry reads as malformed and leaves the element unranked.
@@ -442,6 +443,82 @@ pub struct Placement {
     pub attributes: Vec<AttributeObject>,
 }
 
+/// A property from /UserProperties (ISO 32000-1 §14.7.5.4, Tables 328-329).
+#[derive(Debug, Clone, PartialEq)]
+pub struct UserProperty {
+    pub name: String,
+    /// /V may be any object. References inside composite values stay intact.
+    pub value: Object,
+    pub formatted: Option<String>,
+    pub hidden: bool,
+}
+
+/// The /Role of a non-interactive Form (ISO 32000-1 §14.8.5.6, Table 348).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrintFieldRole {
+    RadioButton,
+    CheckBox,
+    PushButton,
+    TextValue,
+}
+
+/// Radio button or check box state (ISO 32000-1 §14.8.5.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrintFieldState {
+    Off,
+    On,
+    Neutral,
+}
+
+/// Non-inheritable PrintField attributes (ISO 32000-1 §14.8.5.6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrintFieldAttributes {
+    pub role: Option<PrintFieldRole>,
+    pub checked: PrintFieldState,
+    pub description: Option<String>,
+}
+
+/// Cells to which a TH applies (ISO 32000-1 §14.8.5.7, Table 349).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderScope {
+    Row,
+    Column,
+    Both,
+}
+
+/// Non-inheritable Table attributes of a TH or TD (ISO 32000-1 §14.8.5.7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableCellAttributes {
+    pub row_span: u32,
+    pub col_span: u32,
+    /// Direct header IDs, byte strings rather than text. No IDTree traversal.
+    pub headers: Vec<Vec<u8>>,
+    pub scope: Option<HeaderScope>,
+}
+
+async fn entry_name<S: AsyncObjectSource>(src: &S, dict: &Dict, key: &str) -> Option<String> {
+    match (Entries { src, dict }).value(key).await? {
+        Object::Name(n) => Some(n.0),
+        _ => None,
+    }
+}
+
+fn text(value: &Object) -> Option<String> {
+    value.as_str_bytes().map(crate::object::decode_text_string)
+}
+
+fn name(value: &Object) -> Option<&str> {
+    value.as_name().map(|n| n.0.as_str())
+}
+
+fn cell_span(value: Object) -> u32 {
+    value
+        .as_int()
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(1)
+}
+
 impl Placement {
     /// The value `key` takes for `element` among its attribute objects of
     /// `owner`: the last object that has the key wins, so a direct `/A`
@@ -451,11 +528,172 @@ impl Placement {
     ///
     /// Covers ISO 32000-1 §14.7.5, §14.7.5.2, §14.8.5 and §14.8.5.3.
     pub fn attribute(&self, element: ObjRef, owner: &str, key: &str) -> Option<&Object> {
+        self.attribute_values(element, owner, key).next()
+    }
+
+    fn attribute_values<'a: 'b, 'b>(
+        &'a self,
+        element: ObjRef,
+        owner: &'b str,
+        key: &'b str,
+    ) -> impl Iterator<Item = &'a Object> + 'b {
         self.attributes
             .iter()
             .rev()
-            .filter(|a| a.element == element && a.owner == owner)
-            .find_map(|a| a.entries.get(key))
+            .filter(move |a| a.element == element && a.owner == owner)
+            .filter_map(move |a| a.entries.get(key))
+    }
+
+    /// A null dictionary entry (including a dangling reference) counts as
+    /// absent, so it cannot hide a lower-priority class value (§7.3.9).
+    async fn resolved_attribute<S: AsyncObjectSource>(
+        &self,
+        src: &S,
+        element: ObjRef,
+        owner: &str,
+        key: &str,
+    ) -> Object {
+        for value in self.attribute_values(element, owner, key) {
+            match src.resolve(value).await {
+                Ok(Object::Null) | Err(_) => continue,
+                Ok(value) => return value,
+            }
+        }
+        Object::Null
+    }
+
+    fn element_type(&self, element: ObjRef) -> Option<StandardType> {
+        self.path
+            .iter()
+            .find(|e| e.object == element)
+            .map(|e| e.standard_type)
+    }
+
+    /// The winning /P array in file order. Skip entries without a text /N or
+    /// non-null /V; preserve hidden properties so callers can filter for display.
+    ///
+    /// Covers ISO 32000-1 §14.7.5.4.
+    pub async fn user_properties_with<S: AsyncObjectSource>(
+        &self,
+        src: S,
+        element: ObjRef,
+    ) -> Vec<UserProperty> {
+        let mut properties = Vec::new();
+        let Object::Array(items) = self
+            .resolved_attribute(&src, element, "UserProperties", "P")
+            .await
+        else {
+            return properties;
+        };
+        for item in items {
+            let Ok(Object::Dict(dict)) = src.resolve(&item).await else {
+                continue;
+            };
+            let entries = Entries {
+                src: &src,
+                dict: &dict,
+            };
+            let Some(name) = entries.text("N").await else {
+                continue;
+            };
+            let value = entries.value("V").await.unwrap_or(Object::Null);
+            if matches!(value, Object::Null) {
+                continue;
+            }
+            properties.push(UserProperty {
+                name,
+                value,
+                formatted: entries.text("F").await,
+                hidden: entries.flag("H").await.unwrap_or(false),
+            });
+        }
+        properties
+    }
+
+    /// A Form's PrintField attributes. /checked is lower-case in PDF 1.7
+    /// and defaults to /off. No role or alternate name is implied.
+    ///
+    /// Covers ISO 32000-1 §14.8.5.6.
+    pub async fn print_field_with<S: AsyncObjectSource>(
+        &self,
+        src: S,
+        element: ObjRef,
+    ) -> Option<PrintFieldAttributes> {
+        if self.element_type(element)? != StandardType::Form {
+            return None;
+        }
+        let field = |key| self.resolved_attribute(&src, element, "PrintField", key);
+        let role = match name(&field("Role").await) {
+            Some("rb") => Some(PrintFieldRole::RadioButton),
+            Some("cb") => Some(PrintFieldRole::CheckBox),
+            Some("pb") => Some(PrintFieldRole::PushButton),
+            Some("tv") => Some(PrintFieldRole::TextValue),
+            _ => None,
+        };
+        let checked = match name(&field("checked").await) {
+            Some("on") => PrintFieldState::On,
+            Some("neutral") => PrintFieldState::Neutral,
+            _ => PrintFieldState::Off,
+        };
+        Some(PrintFieldAttributes {
+            role,
+            checked,
+            description: text(&field("Desc").await),
+        })
+    }
+
+    /// A TH or TD's Table attributes. Only a TH has scope. Missing or
+    /// malformed spans default to one; skip non-string header IDs.
+    ///
+    /// Covers ISO 32000-1 §14.8.5.7.
+    pub async fn table_cell_with<S: AsyncObjectSource>(
+        &self,
+        src: S,
+        element: ObjRef,
+    ) -> Option<TableCellAttributes> {
+        let cell = |key| self.resolved_attribute(&src, element, "Table", key);
+        let scope = match self.element_type(element)? {
+            StandardType::TH => match name(&cell("Scope").await) {
+                Some("Row") => Some(HeaderScope::Row),
+                Some("Column") => Some(HeaderScope::Column),
+                Some("Both") => Some(HeaderScope::Both),
+                _ => None,
+            },
+            StandardType::TD => None,
+            _ => return None,
+        };
+        let mut headers = Vec::new();
+        if let Object::Array(ids) = cell("Headers").await {
+            for id in ids {
+                if let Ok(Object::String(bytes)) = src.resolve(&id).await {
+                    headers.push(bytes);
+                }
+            }
+        }
+        Some(TableCellAttributes {
+            row_span: cell_span(cell("RowSpan").await),
+            col_span: cell_span(cell("ColSpan").await),
+            headers,
+            scope,
+        })
+    }
+
+    /// The Table element's own summary, decoded as text.
+    ///
+    /// Covers ISO 32000-1 §14.8.5.7.
+    pub async fn table_summary_with<S: AsyncObjectSource>(
+        &self,
+        src: S,
+        element: ObjRef,
+    ) -> Option<String> {
+        if self.element_type(element)? != StandardType::Table {
+            return None;
+        }
+        text(
+            &self
+                .resolved_attribute(&src, element, "Table", "Summary")
+                .await,
+        )
     }
 }
 
@@ -878,19 +1116,18 @@ fn class_map_of(dict: Option<Dict>) -> FastMap<String, Object> {
         .collect()
 }
 
-/// One attribute object as read: its `/O` owner (empty when it names none)
-/// and its entries, at revision 0 until an array says otherwise. A
-/// `/UserProperties` object arrives like any other, its `/P` array
-/// uninterpreted.
+/// Resolve the owner but keep the original dictionary, including indirect
+/// entries, for raw access and deferred typed reads.
 ///
 /// Covers ISO 32000-1 §14.7.5 and §14.7.5.4.
-fn attribute_object(element: ObjRef, entries: Dict) -> AttributeObject {
+async fn attribute_object<S: AsyncObjectSource>(
+    src: &S,
+    element: ObjRef,
+    entries: Dict,
+) -> AttributeObject {
     AttributeObject {
         element,
-        owner: entries
-            .get_name("O")
-            .map(|n| n.0.clone())
-            .unwrap_or_default(),
+        owner: entry_name(src, &entries, "O").await.unwrap_or_default(),
         revision: 0,
         entries,
     }
@@ -1095,7 +1332,7 @@ impl<S: AsyncObjectSource> Walk<'_, S> {
             let attributes = self.attribute_objects(current, &dict).await;
             chain.push(Ancestor {
                 object: current,
-                structure_type: dict.get_name("S").map(|n| n.0.clone()),
+                structure_type: entry_name(self.src, &dict, "S").await,
                 alt,
                 lang,
                 expansion,
@@ -1146,7 +1383,7 @@ impl<S: AsyncObjectSource> Walk<'_, S> {
         };
         let items = match resolved {
             Object::Dict(dict) => {
-                out.push(attribute_object(element, dict));
+                out.push(attribute_object(self.src, element, dict).await);
                 return;
             }
             Object::Array(items) => items,
@@ -1166,7 +1403,7 @@ impl<S: AsyncObjectSource> Walk<'_, S> {
                 continue;
             };
             if let Object::Dict(dict) = resolved {
-                out.push(attribute_object(element, dict));
+                out.push(attribute_object(self.src, element, dict).await);
             }
         }
     }
@@ -1192,6 +1429,10 @@ impl<S: AsyncObjectSource> Walk<'_, S> {
         };
         let mut added = 0..0;
         for item in names {
+            let item = match item {
+                Object::Ref(_) => self.src.resolve(&item).await.unwrap_or(Object::Null),
+                other => other,
+            };
             if let Some(revision) = item.as_int() {
                 for attribute in &mut out[added.clone()] {
                     attribute.revision = revision;
@@ -1872,6 +2113,174 @@ mod tests {
         assert_eq!(p2.attribute(cell(16), "Table", "ColSpan"), None);
 
         assert!(placed[&id(0, 3)].attributes.is_empty());
+    }
+
+    // Covers ISO 32000-1 §14.7.5.4.
+    #[test]
+    fn user_properties_resolve_entries_and_skip_invalid_properties() {
+        let doc = tagged_doc(
+            "/StructParents 0",
+            &[
+                (
+                    10,
+                    "<< /Type /StructTreeRoot /K 11 0 R /ParentTree 12 0 R \
+                     /ClassMap << /Base << /O /UserProperties /P [<< /N (old) /V 1 >>] >> >> >>",
+                ),
+                (
+                    11,
+                    "<< /Type /StructElem /S /P /P 10 0 R /Pg 3 0 R /K 0 /C /Base \
+                     /A [13 0 R << /O /Layout /P [] >>] >>",
+                ),
+                (12, "<< /Nums [0 [11 0 R]] >>"),
+                (13, "<< /O 14 0 R /P 15 0 R >>"),
+                (14, "/UserProperties"),
+                (
+                    15,
+                    "[16 0 R /Bad << /V false >> << /N (missing) >> << /N /Bad /V 0 >> \
+                     << /N (broken) /V 99 0 R >> << /N (items) /V [1 2] /F 1 /H /No >>]",
+                ),
+                (16, "<< /N 17 0 R /V 18 0 R /F 19 0 R /H 20 0 R >>"),
+                (17, "<FEFF00C9>"),
+                (18, "42"),
+                (19, "(42 kg)"),
+                (20, "true"),
+            ],
+        );
+        let placed = placements(&doc, &[id(0, 0)]);
+        let p = &placed[&id(0, 0)];
+        let props = block_on(p.user_properties_with(Immediate(&doc), p.path[0].object));
+        assert_eq!(
+            props,
+            [
+                UserProperty {
+                    name: "\u{c9}".into(),
+                    value: Object::Int(42),
+                    formatted: Some("42 kg".into()),
+                    hidden: true,
+                },
+                UserProperty {
+                    name: "items".into(),
+                    value: Object::Array(vec![Object::Int(1), Object::Int(2)]),
+                    formatted: None,
+                    hidden: false,
+                },
+            ]
+        );
+        assert_eq!(p.attributes[1].entries.get_ref("O").unwrap().num, 14);
+    }
+
+    // Covers ISO 32000-1 §14.8.5.6.
+    #[test]
+    fn print_field_attributes_use_lowercase_checked_and_class_priority() {
+        let doc = tagged_doc(
+            "/StructParents 0",
+            &[
+                (
+                    10,
+                    "<< /Type /StructTreeRoot /K 11 0 R /ParentTree 12 0 R \
+                     /RoleMap << /Box /Form >> /ClassMap << \
+                     /Base << /O /PrintField /Role /rb /checked /off /Desc (old) >> \
+                     /Check << /O /PrintField /Role 18 0 R /checked /on >> >> >>",
+                ),
+                (
+                    11,
+                    "<< /Type /StructElem /S /Div /P 10 0 R /K [13 0 R 14 0 R 15 0 R] /C /Base >>",
+                ),
+                (12, "<< /Nums [0 [13 0 R 14 0 R 15 0 R]] >>"),
+                (
+                    13,
+                    "<< /Type /StructElem /S 16 0 R /P 11 0 R /Pg 3 0 R /K 0 /C [/Base 17 0 R] \
+                     /A [<< /O /PrintField /checked 19 0 R /Desc 20 0 R /Role 99 0 R >> \
+                     << /O /Layout /Role /tv >>] >>",
+                ),
+                (
+                    14,
+                    "<< /Type /StructElem /S /Form /P 11 0 R /Pg 3 0 R /K 1 \
+                     /A << /O /PrintField /Role /bad /Checked /on /Desc 1 >> >>",
+                ),
+                (
+                    15,
+                    "<< /Type /StructElem /S /Form /P 11 0 R /Pg 3 0 R /K 2 \
+                     /A << /O /PrintField /Role /rb /checked /on >> >>",
+                ),
+                (16, "/Box"),
+                (17, "/Check"),
+                (18, "/cb"),
+                (19, "/neutral"),
+                (20, "<FEFF00C9>"),
+            ],
+        );
+        let placed = placements(&doc, &[id(0, 0), id(0, 1), id(0, 2)]);
+        let field = |mcid, num| {
+            block_on(placed[&id(0, mcid)].print_field_with(Immediate(&doc), ObjRef { num, gen: 0 }))
+        };
+        assert_eq!(field(0, 11), None);
+        assert_eq!(
+            field(0, 13),
+            Some(PrintFieldAttributes {
+                role: Some(PrintFieldRole::CheckBox),
+                checked: PrintFieldState::Neutral,
+                description: Some("\u{c9}".into()),
+            })
+        );
+        assert_eq!(
+            field(1, 14),
+            Some(PrintFieldAttributes {
+                role: None,
+                checked: PrintFieldState::Off,
+                description: None,
+            })
+        );
+        assert_eq!(field(2, 15).unwrap().checked, PrintFieldState::On);
+    }
+
+    // Covers ISO 32000-1 §14.8.5.7.
+    #[test]
+    fn table_attributes_preserve_header_ids_and_respect_element_types() {
+        let doc = tagged_doc("/StructParents 0", &[
+            (10, "<< /Type /StructTreeRoot /K 11 0 R /ParentTree 12 0 R \
+                     /RoleMap << /Head /TH >> /ClassMap << /Wide << /O /Table /ColSpan 2 /RowSpan 3 >> >> >>"),
+            (11, "<< /Type /StructElem /S /Table /P 10 0 R /K 13 0 R \
+                     /A << /O /Table /Summary 16 0 R /Headers [(ignored)] >> >>"),
+            (12, "<< /Nums [0 [14 0 R 15 0 R]] >>"),
+            (13, "<< /Type /StructElem /S /TR /P 11 0 R /K [14 0 R 15 0 R] >>"),
+            (14, "<< /Type /StructElem /S /Head /P 13 0 R /Pg 3 0 R /K 0 /C /Wide \
+                     /A [<< /O /Table /RowSpan 17 0 R /ColSpan null /Scope 18 0 R \
+                     /Headers 19 0 R /Summary (bad) >> \
+                     << /O /Layout /ColSpan 5 >>] >>"),
+            (15, "<< /Type /StructElem /S /TD /P 13 0 R /Pg 3 0 R /K 1 \
+                     /A << /O /Table /Scope /Row /RowSpan 0 /ColSpan -1 >> >>"),
+            (16, "<FEFF00C9>"), (17, "4"), (18, "/Both"),
+            (19, "[(A) 0 /bad 20 0 R 99 0 R]"), (20, "<00FF>"),
+        ]);
+        let placed = placements(&doc, &[id(0, 0), id(0, 1)]);
+        let reference = |num| ObjRef { num, gen: 0 };
+        let p = &placed[&id(0, 0)];
+        let src = Immediate(&doc);
+        assert_eq!(
+            block_on(p.table_summary_with(src, reference(11))).as_deref(),
+            Some("\u{c9}")
+        );
+        assert_eq!(block_on(p.table_summary_with(src, reference(14))), None);
+        assert_eq!(block_on(p.table_cell_with(src, reference(11))), None);
+        assert_eq!(
+            block_on(p.table_cell_with(src, reference(14))),
+            Some(TableCellAttributes {
+                row_span: 4,
+                col_span: 2,
+                headers: vec![b"A".to_vec(), vec![0, 255]],
+                scope: Some(HeaderScope::Both),
+            })
+        );
+        assert_eq!(
+            block_on(placed[&id(0, 1)].table_cell_with(src, reference(15))),
+            Some(TableCellAttributes {
+                row_span: 1,
+                col_span: 1,
+                headers: vec![],
+                scope: None,
+            })
+        );
     }
 
     // Covers ISO 32000-1 §14.8.5.2.

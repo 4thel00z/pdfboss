@@ -1,10 +1,11 @@
 import Iso32000.Reference.ASCIIHex
 import Iso32000.Reference.ASCII85
 import Iso32000.Reference.RunLength
+import Iso32000.Reference.Tiff8
 
 /-!
 `lake exe iso32000-vectors <dir>` writes the differential test vectors for the
-stream filters of ISO 32000-1 §7.4.2, §7.4.3 and §7.4.5. Every expected output
+stream filters and predictor of ISO 32000-1 §7.4.2, §7.4.3, §7.4.4.4 and §7.4.5. Every expected output
 is computed by the executable reference in `Iso32000.Reference`, whose
 roundtrip theorems the kernel has checked; the Rust tests in
 `crates/pdfboss-core/tests/iso32000_vectors.rs` hold pdfboss's decoders to
@@ -93,12 +94,28 @@ def runLength : List Vector :=
     ("repeat-two", [255, 66, 128]),
     ("repeat-128", [129, 67, 128]),
     ("mixed", [1, 65, 66, 253, 67, 0, 68, 128]),
+    ("mixed-boundaries", [255, 0, 127] ++ List.range 128 ++ [129, 255, 0, 128, 128]),
+    ("eod-as-payload", [252, 128, 2, 128, 0, 128, 255, 128, 128]),
+    ("adjacent-repeats-after-literal", [0, 255, 192, 1, 130, 2, 128, 129, 3, 127]),
     ("missing-eod", [2, 65, 66, 67]),
     ("eod-only", [128]),
     ("data-after-eod", [0, 65, 128, 0, 66]),
     ("full-literal-run", 127 :: (List.range 128) ++ [128]),
     ("empty", [])
   ]
+
+/-- The first two input bytes carry Colors and Columns for the Rust harness.
+The rest is predictor data, not a compressed Flate or LZW stream. -/
+def tiff8 : List Vector :=
+  let layouts := [(1, 7), (3, 5), (4, 1), (4, 13)]
+  layouts.flatMap fun (colors, columns) =>
+    let row := colors * columns
+    [0, 1, colors, colors + 1, row - 1, row, row + 1, row * 2, row * 3 + 1, 257].zipIdx.map
+      fun (n, i) =>
+        let bytes := randomBytes (i + row) n
+        let deltas := Tiff8.encode colors columns bytes
+        { name := s!"tiff8-{colors}x{columns}-{i}", input := colors :: columns :: deltas,
+          expected := .ok (Tiff8.decode colors columns deltas) }
 
 def fileText (title : String) (vectors : List Vector) : String :=
   s!"# {title}\n# Written by `lake exe iso32000-vectors`; regenerate rather than edit.\n" ++
@@ -116,5 +133,8 @@ def main (args : List String) : IO UInt32 := do
     (fileText "ASCII85Decode, ISO 32000-1 §7.4.3" ascii85)
   IO.FS.writeFile (dir / "run_length.txt")
     (fileText "RunLengthDecode, ISO 32000-1 §7.4.5" runLength)
-  IO.eprintln s!"{asciiHex.length + ascii85.length + runLength.length} vectors written to {dir}"
+  IO.FS.writeFile (dir / "tiff8.txt")
+    (fileText "TIFF 8-bit predictor, ISO 32000-1 §7.4.4.4; input starts with Colors, Columns" tiff8)
+  let count := asciiHex.length + ascii85.length + runLength.length + tiff8.length
+  IO.eprintln s!"{count} vectors written to {dir}"
   return 0

@@ -6,8 +6,9 @@ a length byte `0` to `127` is followed by that many plus one literal bytes, a
 length byte `129` to `255` is followed by one byte to repeat `257 - length`
 times, and `128` is the end of data.
 
-`decode_encode` proves that decoding the encoding of any byte sequence gives
-that sequence back.
+`decode_runs` proves that decoding any mixture of legal runs ignores all
+bytes after EOD and returns the specified output. `decode_encode` specializes
+this result to the literal encoder.
 -/
 
 namespace Iso32000.Reference.RunLength
@@ -59,23 +60,41 @@ theorem decode_cons (l : Nat) (rest : List Nat) :
         | b :: rest' => (decode rest').map (fun tail => List.replicate (257 - l) b ++ tail) := by
   rw [decode.eq_def]
 
-theorem decode_encode (bs : List Nat) : decode (encode bs) = .ok bs := by
+/-- `Runs input output` describes complete literal and repeat runs ending at
+an EOD marker. Bytes after the marker do not contribute to the output. -/
+inductive Runs : List Nat → List Nat → Prop where
+  | stop (trailing : List Nat) : Runs (eod :: trailing) []
+  | literal {l : Nat} {chunk rest out : List Nat} (hl : l < 128)
+      (hlen : chunk.length = l + 1) (next : Runs rest out) :
+      Runs (l :: (chunk ++ rest)) (chunk ++ out)
+  | replicate {l b : Nat} {rest out : List Nat} (hlo : 128 < l) (hhi : l < 256)
+      (next : Runs rest out) : Runs (l :: b :: rest) (List.replicate (257 - l) b ++ out)
+
+/-- Decoding any mixture of legal runs yields exactly their concatenated output. -/
+theorem decode_runs {input output : List Nat} (h : Runs input output) :
+    decode input = .ok output := by
+  induction h with
+  | stop trailing => simp [decode_cons]
+  | @literal l chunk rest out hl hlen _ ih =>
+    have hne : l ≠ eod := by unfold eod; omega
+    rw [decode_cons]
+    simp [hne, hl, ← hlen, ih, Except.map]
+  | @replicate l b rest out hlo _ _ ih =>
+    have hne : l ≠ eod := by unfold eod; omega
+    have hlarge : ¬ l < 128 := by omega
+    simp [decode_cons, hne, hlarge, ih, Except.map]
+
+theorem runs_encode (bs trailing : List Nat) : Runs (encode bs ++ trailing) bs := by
   induction bs using encode.induct with
-  | case1 => simp [encode, decode, eod]
+  | case1 => rw [encode]; exact .stop trailing
   | case2 b rest ih =>
     have hlen : ((b :: rest).take 128).length = min 128 (rest.length + 1) := by
       simp [List.length_take]; omega
-    have hsmall : ((b :: rest).take 128).length - 1 < 128 := by omega
-    have hne : (((b :: rest).take 128).length - 1 == eod) = false := by
-      simp [eod]; omega
-    have hfull : ((b :: rest).take 128).length - 1 + 1 = ((b :: rest).take 128).length := by omega
-    have hnot : ¬ (((b :: rest).take 128 ++ encode ((b :: rest).drop 128)).length <
-        ((b :: rest).take 128).length) := by
-      simp [List.length_append]
-    rw [encode_cons, decode_cons]
-    simp only [hne, hsmall, hfull, hnot, Bool.false_eq_true, ↓reduceIte]
-    rw [List.drop_left' rfl, List.take_left' rfl, ih]
-    simp only [Except.map]
-    rw [List.take_append_drop]
+    rw [encode_cons, List.cons_append, List.append_assoc]
+    conv => rhs; rw [← List.take_append_drop 128 (b :: rest)]
+    exact .literal (by omega) (by omega) ih
+
+theorem decode_encode (bs : List Nat) : decode (encode bs) = .ok bs := by
+  simpa using decode_runs (runs_encode bs [])
 
 end Iso32000.Reference.RunLength
