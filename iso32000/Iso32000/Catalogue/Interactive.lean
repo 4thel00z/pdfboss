@@ -184,7 +184,7 @@ def chapter12 : List Feature := [
   { ref := .clause [12, 8, 2, 2, 2], title := "Validating Signatures That Use the DocMDP Transform Method", status := .notImplemented,
     note := "No DocMDP validation exists, and the incremental-update writer in crates/pdfboss-write/src/update.rs appends changes without checking for a certifying signature." },
   { ref := .clause [12, 8, 2, 3], title := "UR", status := .incomplete,
-    note := "The UR reader preserves the version, message, restriction flag and explicit Document, Annots, Form, Signature and EF rights (permission.rs reads_explicit_usage_rights_without_inferring_grants). No rights are granted or verified." },
+    note := "The UR reader also accepts the name UR3, which most files use, and preserves the version, message, restriction flag and explicit Document, Annots, Form, Signature and EF rights (permission.rs reads_explicit_usage_rights_without_inferring_grants). No rights are granted or verified." },
   { ref := .clause [12, 8, 2, 4], title := "FieldMDP", status := .incomplete,
     note := "FormField::signature_references_with reads FieldMDP All, Include and Exclude actions, /Fields text strings and /V (permission.rs signature_fields_read_field_mdp_actions_and_text_strings). No field changes are checked or prevented." },
   { ref := .clause [12, 8, 3], title := "Signature Interoperability", status := .notImplemented,
