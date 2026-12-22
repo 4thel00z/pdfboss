@@ -82,4 +82,27 @@ theorem decodeFrom_encode (bs : List Nat) (h : AllBytes bs) : decodeFrom (encode
 theorem decode_encode (bs : List Nat) (h : AllBytes bs) : decode (encode bs) = .ok bs :=
   decodeFrom_encode bs h
 
+/-- Removing white space anywhere, including between the two digits of a
+byte, preserves the result even for odd-length and invalid inputs. -/
+theorem decodeFrom_filter_whitespace (cs : List Nat) (pending : Option Nat) :
+    decodeFrom (cs.filter fun c => !isWhitespace c) pending = decodeFrom cs pending := by
+  induction cs generalizing pending with
+  | nil => rfl
+  | cons c cs ih =>
+    by_cases hw : isWhitespace c = true
+    · have hne : (c == eod) = false := by
+        apply beq_eq_false_iff_ne.mpr
+        intro he
+        subst c
+        contradiction
+      simp [hw, decodeFrom, hne, ih]
+    · simp [hw, decodeFrom, ih]
+
+/-- The first end marker terminates the stream, regardless of the suffix. -/
+theorem decodeFrom_eod (cs suffix : List Nat) (pending : Option Nat) :
+    decodeFrom (cs ++ eod :: suffix) pending = decodeFrom cs pending := by
+  induction cs generalizing pending with
+  | nil => cases pending <;> simp [decodeFrom]
+  | cons c cs ih => simp [decodeFrom, ih]
+
 end Iso32000.Reference.ASCIIHex

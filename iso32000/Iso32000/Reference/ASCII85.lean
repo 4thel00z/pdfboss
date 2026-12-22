@@ -288,4 +288,27 @@ theorem decodeFrom_encodeBody (bs : List Nat) (h : AllBytes bs) :
 theorem decode_encode (bs : List Nat) (h : AllBytes bs) : decode (encode bs) = .ok bs :=
   decodeFrom_encodeBody bs h
 
+/-- White space does not contribute digits, even inside a partial group. -/
+theorem decodeFrom_filter_whitespace (cs acc : List Nat) :
+    decodeFrom (cs.filter fun c => !isWhitespace c) acc = decodeFrom cs acc := by
+  induction cs generalizing acc with
+  | nil => rfl
+  | cons c cs ih =>
+    by_cases hw : isWhitespace c = true
+    · have hne : (c == tilde) = false := by
+        apply beq_eq_false_iff_ne.mpr
+        intro he
+        subst c
+        contradiction
+      have space : classify c = .space := by simp [classify, hne, hw]
+      simp [hw, decodeFrom, space, ih]
+    · simp [hw, decodeFrom, ih]
+
+/-- The end marker finishes the current group without reading past it. -/
+theorem decodeFrom_eod (cs suffix acc : List Nat) :
+    decodeFrom (cs ++ tilde :: greaterThan :: suffix) acc = decodeFrom cs acc := by
+  induction cs generalizing acc with
+  | nil => rfl
+  | cons c cs ih => simp [decodeFrom, ih]
+
 end Iso32000.Reference.ASCII85

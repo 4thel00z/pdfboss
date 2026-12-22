@@ -1,6 +1,6 @@
 //! Content-stream operator parsing (ISO 32000 §8/§9), including inline
 //! images. Lenient: unknown operators and arity mismatches are skipped
-//! (the operand stack is cleared), never an error.
+//! (the operand stack is cleared), never an error. See ISO 32000-1 Annex I.3.
 
 use crate::elements::Span;
 use crate::error::{Error, Result};
@@ -1141,7 +1141,7 @@ mod tests {
         );
     }
 
-    // Covers ISO 32000-1 §7.8.2, §8.2, Annex A.2 and Annex I.
+    // Covers ISO 32000-1 §7.8.2, §8.2, Annex A.2 and Annex I.3.
     #[test]
     fn unknown_operator_is_skipped_without_breaking_following_ops() {
         assert_eq!(

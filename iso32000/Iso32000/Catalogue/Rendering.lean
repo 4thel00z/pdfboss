@@ -8,7 +8,7 @@ namespace Iso32000.Catalogue
 
 def chapter10and11 : List Feature := [
   { ref := .clause [10, 2], title := "CIE-Based Colour to Device Colour", status := .implemented,
-    note := "CalRGB, CalGray, Lab and ICCBased colours convert through XYZ with Bradford adaptation into sRGB, the only output device; /BlackPoint is never read and the ri operator and /RI are parsed then discarded." },
+    note := "CalRGB, CalGray, Lab and ICCBased colours convert through XYZ with Bradford adaptation into sRGB, the only output device; /BlackPoint is ignored, ri is parsed then discarded and the renderer does not read ExtGState /RI." },
   { ref := .clause [10, 3, 2], title := "Conversion between DeviceGray and DeviceRGB", status := .implemented,
     note := "Gray to RGB replicates the value; RGB to gray uses the clause's 0.3/0.59/0.11 weights inside blend luminosity and Rec. 601 integer weights (77/150/29 over 256) for luminosity soft masks, and no gray output device exists." },
   { ref := .clause [10, 3, 3], title := "Conversion between DeviceGray and DeviceCMYK", status := .outOfScope,
@@ -28,9 +28,9 @@ def chapter10and11 : List Feature := [
   { ref := .clause [10, 5, 5], title := "Halftone Dictionaries", status := .outOfScope,
     note := "Halftone dictionaries of every type (1, 5, 6, 10, 16) are never parsed; the code does not distinguish 10.5.5.2 to 10.5.5.6." },
   { ref := .clause [10, 6, 2], title := "Flatness Tolerance", status := .incomplete,
-    note := "Curves flatten to a fixed 0.1 device-pixel error bound, which satisfies any permitted flatness, but the i operator is parsed then discarded and ExtGState /FL is never read." },
+    note := "path.rs flatten_cubic targets a fixed 0.1 device-pixel tolerance but stops at depth 10 even if the curve is not flat (tests curved_cubic_stays_within_tolerance and cubic_segment_cap_holds). The renderer discards i and does not read ExtGState /FL." },
   { ref := .clause [10, 6, 3], title := "Smoothness Tolerance", status := .incomplete,
-    note := "Shadings are evaluated per device pixel, so any smoothness tolerance is met, but ExtGState /SM is never read." },
+    note := "shading.rs evaluates types 1 to 3 per device pixel, interpolates triangle colours for types 4 and 5 and tessellates patches for types 6 and 7 within a triangle budget (paint_patches). The renderer does not read ExtGState /SM." },
   { ref := .clause [10, 6, 4], title := "Scan Conversion Rules", status := .implemented,
     note := "Anti-aliased analytic coverage (vertical subsamples, exact horizontal spans) under the nonzero and even-odd rules, clips applied as coverage masks, and open subpaths closed for filling." },
   { ref := .clause [10, 6, 5], title := "Automatic Stroke Adjustment", status := .notImplemented,
@@ -52,7 +52,7 @@ def chapter10and11 : List Feature := [
   { ref := .clause [11, 3, 7, 2], title := "Source Shape and Opacity", status := .implemented,
     note := "Source alpha is the product of anti-aliased object coverage, the graphics-state soft mask intersected with the clip, the constant alpha and any image sample alpha, matching fj*fm*qk with the constant shape fixed at 1." },
   { ref := .clause [11, 3, 7, 3], title := "Result Shape and Opacity", status := .incomplete,
-    note := "composite_over unions alpha (as + ab*(1-as)) on the page and offscreen mask buffers, but result shape and opacity are never kept apart, so group results (11.4) cannot be formed." },
+    note := "raster.rs composite_over unions alpha (as + ab*(1-as)) without keeping result shape and opacity separate. composite_group and mix_group use the combined alpha for non-knockout groups (11.4.4); knockout groups remain unsupported (11.4.6)." },
   { ref := .clause [11, 3, 8], title := "Summary of Basic Compositing Computations", status := .incomplete,
     note := "Summary clause; the formulas it collects are assessed under 11.3.2 to 11.3.7, and raster.rs blended cites it for the backdrop-alpha weighting." },
   { ref := .clause [11, 4, 2], title := "Notation for Group Compositing Computations", status := .incomplete,
@@ -62,7 +62,7 @@ def chapter10and11 : List Feature := [
   { ref := .clause [11, 4, 4], title := "Group Compositing Computations", status := .incomplete,
     note := "The non-isolated, non-knockout case runs as the clause's formulas reduce for one alpha per element: the group paints over a copy of its backdrop and raster.rs mix_group removes that backdrop's contribution so it counts once (Note 3), while an isolated group composites through raster.rs composite_group with the alpha, soft mask and blend mode at its Do; a non-isolated group invoked under a non-Normal blend mode is rendered isolated instead, shape and opacity are one value (/AIS is never read) and knockout is absent (11.4.6)." },
   { ref := .clause [11, 4, 5], title := "Isolated Groups", status := .implemented,
-    note := "/Group /I true paints the group onto a transparent initial backdrop, so blend modes inside it see only the group's own objects (executor.rs group_kind and run; test non_isolated_group_blends_with_the_page_and_isolated_does_not in executor.rs); /CS is never read, so the flag alone decides and a group naming a blending colour space without /I true stays non-isolated." },
+    note := "/Group /I true paints the group onto a transparent initial backdrop, so blend modes inside it see only the group's own objects (executor.rs group_kind and run; test non_isolated_group_blends_with_the_page_and_isolated_does_not). /CS is ignored. A non-Normal blend mode at Do also forces isolation even without /I true." },
   { ref := .clause [11, 4, 6], title := "Knockout Groups", status := .notImplemented,
     note := "/Group /K is read and a true value is reported as an unsupported Knockout skip (executor.rs group_kind), but nothing knocks out: ExtGState /TK is never read and elements always composite over each other, glyphs one at a time through fill_spans." },
   { ref := .clause [11, 4, 7], title := "Page Group", status := .incomplete,
@@ -74,7 +74,7 @@ def chapter10and11 : List Feature := [
   { ref := .clause [11, 5, 3], title := "Deriving a Soft Mask from Group Luminosity", status := .implemented,
     note := "The group renders over an opaque black or /BC backdrop and Rec. 601 luma times alpha becomes the mask with /TR applied; /BC is read as one gray component whatever the group colour space and has no test, and luminosity is taken in device RGB rather than the group /CS." },
   { ref := .clause [11, 6, 2], title := "Specifying Source and Backdrop Colours", status := .implemented,
-    note := "The source colour is the current fill or stroke colour, image sample or shading value converted to RGB, and the backdrop is the pixel already on the page or offscreen mask buffer; no group backdrop exists (11.4)." },
+    note := "The source colour is the current fill or stroke colour, image sample or shading value converted to RGB. The backdrop is the current pixel on the page or offscreen buffer. An isolated group starts transparent and a non-isolated group starts with a copy of its backdrop (executor.rs run, raster.rs copy_region)." },
   { ref := .clause [11, 6, 3], title := "Specifying Blending Colour Space and Blend Mode", status := .incomplete,
     note := "/BM as a name or array is honoured, but the blending colour space is never read from a group /CS and is always device RGB." },
   { ref := .clause [11, 6, 4], title := "Specifying Shape and Opacity", status := .implemented,
@@ -84,9 +84,9 @@ def chapter10and11 : List Feature := [
   { ref := .clause [11, 6, 4, 3], title := "Mask Shape and Opacity", status := .implemented,
     note := "The ExtGState soft mask multiplies into the alpha of every paint (fills, strokes, glyphs, images, shadings, tiles) and follows q/Q; it is folded into one alpha rather than kept as mask opacity distinct from shape." },
   { ref := .clause [11, 6, 4, 4], title := "Constant Shape and Opacity", status := .implemented,
-    note := "/ca and /CA are clamped to 0..=1 and applied to fills, glyphs, images, shadings and tiles (ca) and to strokes (CA); stroke alpha /CA has no test anywhere in the tree." },
+    note := "/ca and /CA are clamped to 0..=1. Ordinary fills and strokes use their respective alphas, but paint_shading_through uses /ca even for a shading pattern stroke (executor.rs). The writer test stroke_alpha_and_blend_mode_resolve_to_distinct_extgstates in roundtrip.rs checks /CA serialization." },
   { ref := .clause [11, 6, 5], title := "Specifying Soft Masks", status := .incomplete,
-    note := "Soft-mask dictionaries are complete (11.6.5.2); soft-mask images lack /Matte handling (11.6.5.3)." },
+    note := "Soft-mask dictionaries and images are handled, including /Matte for equal-sized masks (executor.rs matte_samples_are_unblended_before_painting). For luminosity masks, soft_mask_group uses only the first /BC component as gray instead of interpreting the backdrop in the group colour space." },
   { ref := .clause [11, 6, 5, 2], title := "Soft-Mask Dictionaries", status := .implemented,
     note := "/S (Alpha or Luminosity), /G rendered at the CTM in force at gs from a fresh graphics state, /BC, /TR (function, /Identity, /Default) and /SMask /None are handled with failures reported; /BC is approximated as gray and untested." },
   { ref := .clause [11, 6, 5, 3], title := "Soft-Mask Images", status := .implemented,
@@ -94,7 +94,7 @@ def chapter10and11 : List Feature := [
   { ref := .clause [11, 6, 6], title := "Transparency Group XObjects", status := .incomplete,
     note := "A /Group /S /Transparency form (page content or annotation appearance) runs from alphas 1, blend Normal and no soft mask, renders offscreen and composites once with the alpha, blend mode and soft mask in force at its Do (executor.rs FrameKind::TransparencyGroup, tests transparency_group_composites_with_the_outer_alpha, nested_transparency_groups_multiply_their_alphas, non_isolated_group_blends_with_the_page_and_isolated_does_not). An isolated group renders onto a transparent backdrop, a non-isolated one onto a copy of its backdrop and mixes back by the constant alpha; a non-isolated group under a non-Normal blend mode at its Do renders isolated instead. /K true is reported as SkippedKind::Knockout and not honoured, and /CS is never read (blending stays device RGB)." },
   { ref := .clause [11, 6, 7], title := "Patterns and Transparency", status := .incomplete,
-    note := "Shading patterns and tiling cells take the invoking state's constant alpha, blend mode and soft mask, but a tiling cell is not composited as one transparency group, so translucent or overlapping tiles composite tile by tile." },
+    note := "Shading patterns and tiling cells inherit the invoking blend mode and soft mask. executor.rs paint_shading_through uses the fill alpha even for strokes. plan_tiles copies both alphas into each cell, whose objects composite individually rather than as one group." },
   { ref := .clause [11, 7, 2], title := "Colour Spaces for Transparency Groups", status := .notImplemented,
     note := "Group /CS is never read and no group colour space exists; everything blends in device RGB." },
   { ref := .clause [11, 7, 3], title := "Spot Colours and Transparency", status := .outOfScope,
@@ -106,7 +106,7 @@ def chapter10and11 : List Feature := [
   { ref := .clause [11, 7, 5, 2], title := "Halftone and Transfer Function", status := .outOfScope,
     note := "No halftones or graphics-state transfer functions exist (10.4, 10.5), so there is nothing to apply after group compositing." },
   { ref := .clause [11, 7, 5, 3], title := "Rendering Intent and Colour Conversions", status := .notImplemented,
-    note := "ri and /RI are parsed then discarded (executor.rs), the ICC crate uses only a profile's default transform (icc lib.rs), and all colour converts to sRGB at paint time rather than at group compositing." }
+    note := "The renderer discards ri and does not read ExtGState /RI (executor.rs). pdfboss-icc/src/lib.rs selects a fixed profile transform, and colours convert to sRGB before group compositing." }
 ]
 
 end Iso32000.Catalogue

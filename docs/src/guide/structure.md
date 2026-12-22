@@ -64,9 +64,37 @@ for layer in doc.optional_content_groups():
 printed = {layer.name: layer.visible for layer in doc.optional_content_groups("print")}
 ```
 
+`effective_version()` is the version the file declares: the header's, or a later one from the catalog. `xmp_metadata()` returns the XMP packet's bytes, on the document or on a page, and `trapped()` says whether the file has been trapped for printing. `collection()` describes a PDF portfolio: the `schema` of its columns, the `sort` order, the `initial_file` and the `items` each attachment carries, keyed like the attachments' name tree. `named_pages()` lists the pages and hidden templates a form can refer to by name. `xfa_packets()` lists the streams of an XFA form, which `xfa_packet_data(packet)` decodes; pdfboss does not interpret their XML. `permission_references()` and `signature_references(field)` return what a signature declares about the changes it allows. pdfboss neither verifies the signature nor enforces the declaration.
+
+```python
+portfolio = doc.collection()
+if portfolio:
+    for key, item in portfolio.items.items():
+        print(key, {field: value.value for field, value in item.items()})
+
+for packet in doc.xfa_packets():
+    print(packet.name, len(doc.xfa_packet_data(packet)))
+
+declared = doc.permission_references()
+if declared:
+    for reference in declared.doc_mdp:
+        print(reference.transform_method, reference.transform_params)
+```
+
+On a tagged page, the attributes of a structure element are read from a content item and an element of its `path`: `table_cell()` gives a cell's spans, headers and scope, `table_summary()` a table's summary, `print_field()` the state of a form field printed as page content, and `user_properties()` a producer's own values.
+
+```python
+page = doc[0]
+for item in page.content_items():
+    for kind, element in item.path:
+        cell = page.table_cell(item, element)
+        if cell:
+            print(kind, cell.row_span, cell.col_span, cell.scope)
+```
+
 ## Annotations, links and actions
 
-`annotations()` on a page returns its annotation dictionaries in `/Annots` order, each read as data: the common entries of every annotation (`subtype`, `rect`, `contents`, `name`, `modified`, `flags`, `border`, `color`, `struct_parent`, `optional_content`, whether an appearance stream is present), the markup entries in `markup` (`title`, `subject`, `opacity`, `in_reply_to`, `reply_type`, `intent`, `created`, `rich_contents`, `popup`), and the entries of the subtypes pdfboss reads further: a link's `destination` (explicit or looked up by name, the page resolved to a 0-based index), a text reply's `state` and `state_model`, a text or pop-up annotation's `open` and `icon`, a pop-up's `parent`, and a file attachment's `file`. `file_spec_data(spec)` on the document decodes the stream a `FileSpec` embeds; a specification whose file system is `URL` exposes the address as `url` instead.
+`annotations()` on a page returns its annotation dictionaries in `/Annots` order, each read as data: the common entries of every annotation (`subtype`, `rect`, `contents`, `name`, `modified`, `flags`, `border`, `color`, `struct_parent`, `optional_content`, whether an appearance stream is present), the markup entries in `markup` (`title`, `subject`, `opacity`, `in_reply_to`, `reply_type`, `intent`, `created`, `rich_contents`, `popup`), and the entries of the subtypes pdfboss reads further: a link's `destination` (explicit or looked up by name, the page resolved to a 0-based index), a text reply's `state` and `state_model`, a text or pop-up annotation's `open` and `icon`, a pop-up's `parent`, and a file attachment's `file`. `details` holds the entries only a caret, free text or redaction annotation has; a redaction is reported, and the content it marks stays in the extracted text and the render. `file_spec_data(spec)` on the document decodes the stream a `FileSpec` embeds; a specification whose file system is `URL` exposes the address as `url` instead.
 
 Every action is read and none is executed. `action` holds an annotation's `/A` with its `/Next` chain in `next`; `additional_actions` on an annotation, a page and the document hold the `/AA` trigger events (`"cursor-enter"`, `"mouse-up"`, `"page-open"`, `"open"`, `"will-close"` and the rest of the standard's tables) with the action each fires. An `Action` names its `kind` as the `/S` entry is written: `GoTo` carries a `destination`, `GoToR` and `GoToE` a `file` and a page-numbered `destination` or a `named_destination` in the other document (an embedded go-to adds its `target` path), `Launch` a `file` and `windows` parameters, `URI` the `uri` and `is_map`, `Named` the viewer action's `name`, `JavaScript` the `script` text; any other kind, `SubmitForm` for instance, keeps its whole dictionary in `entries`.
 

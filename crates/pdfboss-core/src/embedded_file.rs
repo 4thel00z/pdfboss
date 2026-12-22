@@ -10,6 +10,12 @@ use crate::object::{decode_text_string, Dict, ObjRef, Object};
 use crate::source::AsyncObjectSource;
 use crate::tree::resolved_dict;
 
+mod collection;
+pub use collection::{
+    collection_item_with, collection_with, Collection, CollectionField, CollectionItem,
+    CollectionSortKey, CollectionSubitem, CollectionValue, CollectionView,
+};
+
 /// A file specification (Table 44), from a dictionary or a bare string.
 ///
 /// Covers ISO 32000-1 §7.11.3.

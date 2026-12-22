@@ -45,13 +45,15 @@ const WIN_ANSI_80_9F: [Option<char>; 32] = [
     Some('\u{0178}'),
 ];
 
-/// Unicode value of `code` in `WinAnsiEncoding`.
+/// Unicode value of `code` in `WinAnsiEncoding`. Unused codes above
+/// octal 040 name the bullet glyph, including DEL.
 ///
 /// Covers ISO 32000-1 Annex D.2.
 pub fn win_ansi(code: u8) -> Option<char> {
     match code {
         0x20..=0x7E => Some(code as char),
-        0x80..=0x9F => WIN_ANSI_80_9F[(code - 0x80) as usize],
+        0x7F => Some('\u{2022}'),
+        0x80..=0x9F => WIN_ANSI_80_9F[(code - 0x80) as usize].or(Some('\u{2022}')),
         0xA0..=0xFF => Some(code as char),
         _ => None,
     }
@@ -73,7 +75,8 @@ pub fn win_ansi_glyph_name(code: u8) -> Option<&'static str> {
         0x27 => Some("quotesingle"),
         0x60 => Some("grave"),
         0x20..=0x7E => Some(STANDARD_ASCII_NAMES[(code - 0x20) as usize]),
-        0x80..=0x9F => WIN_ANSI_80_9F_NAMES[(code - 0x80) as usize],
+        0x7F => Some("bullet"),
+        0x80..=0x9F => WIN_ANSI_80_9F_NAMES[(code - 0x80) as usize].or(Some("bullet")),
         0xA0..=0xFF => Some(WIN_ANSI_A0_FF_NAMES[(code - 0xA0) as usize]),
         _ => None,
     }
@@ -1014,7 +1017,7 @@ mod tests {
         assert_eq!(win_ansi(0x93), Some('\u{201C}')); // left double quote
         assert_eq!(win_ansi(0x80), Some('\u{20AC}')); // euro sign
         assert_eq!(win_ansi(0xE9), Some('\u{E9}')); // e acute (Latin-1)
-        assert_eq!(win_ansi(0x81), None); // unassigned
+        assert_eq!(win_ansi(0x81), Some('\u{2022}'));
         assert_eq!(win_ansi(0x0A), None); // control
     }
 
@@ -1028,8 +1031,22 @@ mod tests {
         assert_eq!(win_ansi_glyph_name(0x93), Some("quotedblleft"));
         assert_eq!(win_ansi_glyph_name(0xE9), Some("eacute"));
         assert_eq!(win_ansi_glyph_name(0xFF), Some("ydieresis"));
-        assert_eq!(win_ansi_glyph_name(0x81), None); // unassigned
+        assert_eq!(win_ansi_glyph_name(0x81), Some("bullet"));
         assert_eq!(win_ansi_glyph_name(0x0A), None); // control
+    }
+
+    // ISO 32000-1 Annex D.2: the assigned bullet plus six unused codes.
+    #[test]
+    fn win_ansi_bullet_aliases() {
+        for code in 0..=255 {
+            let bullet = matches!(code, 0x7F | 0x81 | 0x8D | 0x8F | 0x90 | 0x95 | 0x9D);
+            assert_eq!(win_ansi(code) == Some('\u{2022}'), bullet, "{code:#04x}");
+            assert_eq!(
+                win_ansi_glyph_name(code) == Some("bullet"),
+                bullet,
+                "{code:#04x}"
+            );
+        }
     }
 
     /// Self-verifying anchor for `win_ansi_glyph_name`: ties the name table

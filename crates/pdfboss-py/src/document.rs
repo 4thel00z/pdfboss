@@ -1162,7 +1162,7 @@ impl SeparationInfo {
 /// its rank in the tree's depth-first order and the element holding it.
 #[pyclass(frozen)]
 pub(crate) struct ContentItem {
-    inner: CorePlacedItem,
+    pub(crate) inner: CorePlacedItem,
 }
 
 impl From<CorePlacedItem> for ContentItem {

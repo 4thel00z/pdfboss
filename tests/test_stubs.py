@@ -121,6 +121,31 @@ def test_stub_declares_the_catalog_structure_readers() -> None:
         assert line in stub, f"missing stub: {line}"
 
 
+def test_stub_declares_the_metadata_collection_and_signature_readers() -> None:
+    stub = STUB.read_text()
+    for line in (
+        "def effective_version(self) -> str",
+        'def trapped(self) -> Literal["true", "false", "unknown"]',
+        "def xmp_metadata(self) -> bytes | None",
+        "def named_pages(self) -> list[NamedPage]",
+        "def collection(self) -> Collection | None",
+        "def xfa_packets(self) -> list[XfaPacket]",
+        "def xfa_packet_data(self, packet: XfaPacket) -> bytes",
+        "def permission_references(self) -> PermissionReferences | None",
+        "def signature_references(self, field: FormField) -> list[SignatureReference]",
+        "def user_unit(self) -> float",
+        'def tab_order(self) -> Literal["row", "column", "structure"] | None',
+        "def xmp_metadata(self) -> bytes | None",
+        "def user_properties(self, item: ContentItem, element: tuple[int, int]) -> list[UserProperty]",
+        "def print_field(self, item: ContentItem, element: tuple[int, int]) -> PrintField | None",
+        "def table_cell(self, item: ContentItem, element: tuple[int, int]) -> TableCell | None",
+        "def table_summary(self, item: ContentItem, element: tuple[int, int]) -> str | None",
+    ):
+        assert f"    {line}" in stub, f"missing sync stub: {line}"
+        assert f"    async {line}" in stub, f"missing async stub: {line}"
+    assert "details: Caret | FreeText | Redaction | None" in stub
+
+
 def test_stub_declares_the_annotation_readers() -> None:
     stub = STUB.read_text()
     for line in (

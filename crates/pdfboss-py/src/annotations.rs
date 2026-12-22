@@ -10,14 +10,16 @@ use pyo3::types::{PyBytes, PyDict};
 use pyo3::IntoPyObjectExt;
 
 use pdfboss_core::{
-    Action as CoreAction, ActionKind, Annotation as CoreAnnotation,
-    AnnotationFlags as CoreAnnotationFlags, Border as CoreBorder, FileSpec as CoreFileSpec,
-    Markup as CoreMarkup, Relationship, ReplyType, Target as CoreTarget, TargetAnnotation,
-    TargetPage, Trigger, TriggeredAction as CoreTriggeredAction,
-    WindowsLaunch as CoreWindowsLaunch,
+    Action as CoreAction, ActionKind, Annotation as CoreAnnotation, AnnotationDetails,
+    AnnotationFlags as CoreAnnotationFlags, Border as CoreBorder, BorderEffect, Caret as CoreCaret,
+    CaretSymbol, DetailedAnnotation, FileSpec as CoreFileSpec, FreeText as CoreFreeText,
+    Markup as CoreMarkup, Point, Redaction as CoreRedaction, Relationship, ReplyType,
+    Target as CoreTarget, TargetAnnotation, TargetPage, Trigger,
+    TriggeredAction as CoreTriggeredAction, WindowsLaunch as CoreWindowsLaunch,
 };
 
 use crate::catalog::{Destination, PageIndex};
+use crate::forms::quadding_str;
 use crate::{dict_to_py, rect_tuple, ref_tuple, repr_bool, repr_opt, repr_opt_str, repr_str};
 
 fn trigger_str(trigger: Trigger) -> &'static str {
@@ -711,6 +713,7 @@ impl TriggeredAction {
 #[pyclass(frozen)]
 pub(crate) struct Annotation {
     inner: CoreAnnotation,
+    details: Option<AnnotationDetails>,
     destination: Option<Destination>,
     action: Option<Py<Action>>,
     additional_actions: Vec<Py<TriggeredAction>>,
@@ -719,9 +722,13 @@ pub(crate) struct Annotation {
 impl Annotation {
     pub(crate) fn new(
         py: Python<'_>,
-        inner: CoreAnnotation,
+        detailed: DetailedAnnotation,
         pages: &PageIndex,
     ) -> PyResult<Annotation> {
+        let DetailedAnnotation {
+            annotation: inner,
+            details,
+        } = detailed;
         let action = match inner.action.clone() {
             Some(action) => Some(Py::new(py, Action::new(py, action, pages)?)?),
             None => None,
@@ -736,6 +743,7 @@ impl Annotation {
             action,
             additional_actions,
             inner,
+            details,
         })
     }
 }
@@ -743,7 +751,7 @@ impl Annotation {
 /// Every annotation of `inner`, as Python objects.
 pub(crate) fn annotations(
     py: Python<'_>,
-    inner: Vec<CoreAnnotation>,
+    inner: Vec<DetailedAnnotation>,
     pages: &PageIndex,
 ) -> PyResult<Vec<Annotation>> {
     inner
@@ -864,6 +872,23 @@ impl Annotation {
         self.inner.markup.clone().map(|inner| Markup { inner })
     }
 
+    /// The entries of the subtype itself: a `Caret`, `FreeText` or
+    /// `Redaction`; `None` for every other subtype.
+    #[getter]
+    fn details<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let Some(details) = self.details.clone() else {
+            return Ok(None);
+        };
+        match details {
+            AnnotationDetails::Caret(inner) => Caret { inner }.into_bound_py_any(py).map(Some),
+            AnnotationDetails::FreeText(inner) => {
+                FreeText { inner }.into_bound_py_any(py).map(Some)
+            }
+            AnnotationDetails::Redact(inner) => Redaction { inner }.into_bound_py_any(py).map(Some),
+            _ => Ok(None),
+        }
+    }
+
     /// The state a text annotation sets on the annotation it replies to,
     /// or the state model's default; `None` when it sets none.
     #[getter]
@@ -938,6 +963,185 @@ impl Annotation {
     }
 }
 
+fn point_tuple(point: Point) -> (f32, f32) {
+    (point.x, point.y)
+}
+
+/// The entries of a caret annotation, which marks where text was edited.
+#[pyclass(frozen)]
+pub(crate) struct Caret {
+    inner: CoreCaret,
+}
+
+#[pymethods]
+impl Caret {
+    /// How far the caret sits inside the annotation rectangle: `(left,
+    /// bottom, right, top)` distances.
+    #[getter]
+    fn rectangle_differences(&self) -> Option<[f32; 4]> {
+        self.inner.rectangle_differences
+    }
+
+    /// `"paragraph"` for a new paragraph, else `"none"`.
+    #[getter]
+    fn symbol(&self) -> &'static str {
+        match self.inner.symbol {
+            CaretSymbol::None => "none",
+            CaretSymbol::Paragraph => "paragraph",
+        }
+    }
+
+    fn __repr__(&self) -> String {
+        format!("Caret(symbol={})", repr_str(self.symbol()))
+    }
+}
+
+/// The entries of a free text annotation, text shown on the page itself.
+#[pyclass(frozen)]
+pub(crate) struct FreeText {
+    inner: CoreFreeText,
+}
+
+#[pymethods]
+impl FreeText {
+    /// The default appearance string's bytes.
+    #[getter]
+    fn default_appearance<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyBytes>> {
+        let da = self.inner.default_appearance.as_deref()?;
+        Some(PyBytes::new(py, da))
+    }
+
+    /// `"left"`, `"centered"` or `"right"`.
+    #[getter]
+    fn quadding(&self) -> &'static str {
+        quadding_str(self.inner.quadding)
+    }
+
+    /// The default style string, a CSS fragment as written.
+    #[getter]
+    fn default_style(&self) -> Option<&str> {
+        self.inner.default_style.as_deref()
+    }
+
+    /// The callout line's points, start, optional knee and end; `None`
+    /// without one.
+    #[getter]
+    fn callout(&self) -> Option<Vec<(f32, f32)>> {
+        let line = self.inner.callout?;
+        Some(
+            [Some(line.start), line.knee, Some(line.end)]
+                .into_iter()
+                .flatten()
+                .map(point_tuple)
+                .collect(),
+        )
+    }
+
+    /// The intensity of a cloudy border; `None` for a plain one.
+    #[getter]
+    fn cloud_intensity(&self) -> Option<f32> {
+        match self.inner.border_effect {
+            BorderEffect::Solid => None,
+            BorderEffect::Cloudy { intensity } => Some(intensity),
+        }
+    }
+
+    /// How far the text box sits inside the annotation rectangle: `(left,
+    /// bottom, right, top)` distances.
+    #[getter]
+    fn rectangle_differences(&self) -> Option<[f32; 4]> {
+        self.inner.rectangle_differences
+    }
+
+    /// The border style dictionary as plain Python data.
+    #[getter]
+    fn border_style<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        self.inner
+            .border_style
+            .as_ref()
+            .map(|dict| dict_to_py(py, dict))
+            .transpose()
+    }
+
+    /// The callout's line ending as written, `"None"` when absent.
+    #[getter]
+    fn line_ending(&self) -> &str {
+        &self.inner.line_ending
+    }
+
+    fn __repr__(&self) -> String {
+        format!("FreeText(quadding={})", repr_str(self.quadding()))
+    }
+}
+
+/// The entries of a redaction annotation: content marked for removal,
+/// which reading neither removes nor hides.
+#[pyclass(frozen)]
+pub(crate) struct Redaction {
+    inner: CoreRedaction,
+}
+
+#[pymethods]
+impl Redaction {
+    /// The regions to remove, four points each in file order; `None` when
+    /// the annotation rectangle is the region.
+    #[getter]
+    fn quad_points(&self) -> Option<Vec<Vec<(f32, f32)>>> {
+        let quads = self.inner.quad_points.as_ref()?;
+        Some(
+            quads
+                .iter()
+                .map(|quad| quad.iter().copied().map(point_tuple).collect())
+                .collect(),
+        )
+    }
+
+    /// The colour components the region is filled with afterwards.
+    #[getter]
+    fn interior_color(&self) -> Option<Vec<f32>> {
+        self.inner.interior_color.clone()
+    }
+
+    /// The form drawn over the region as a `(num, gen)` reference.
+    #[getter]
+    fn overlay_appearance(&self) -> Option<(u32, u16)> {
+        self.inner.overlay_appearance.map(ref_tuple)
+    }
+
+    /// The text drawn over the region.
+    #[getter]
+    fn overlay_text(&self) -> Option<&str> {
+        self.inner.overlay_text.as_deref()
+    }
+
+    /// Whether the overlay text repeats to fill the region.
+    #[getter]
+    fn repeat(&self) -> bool {
+        self.inner.repeat
+    }
+
+    /// The overlay text's default appearance string, as bytes.
+    #[getter]
+    fn default_appearance<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyBytes>> {
+        let da = self.inner.default_appearance.as_deref()?;
+        Some(PyBytes::new(py, da))
+    }
+
+    /// `"left"`, `"centered"` or `"right"`.
+    #[getter]
+    fn quadding(&self) -> &'static str {
+        quadding_str(self.inner.quadding)
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "Redaction(regions={}, overlay_text={})",
+            self.inner.quad_points.as_ref().map_or(1, Vec::len),
+            repr_opt_str(self.inner.overlay_text.as_deref())
+        )
+    }
+}
+
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Annotation>()?;
     module.add_class::<AnnotationFlags>()?;
@@ -948,5 +1152,8 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Target>()?;
     module.add_class::<WindowsLaunch>()?;
     module.add_class::<TriggeredAction>()?;
+    module.add_class::<Caret>()?;
+    module.add_class::<FreeText>()?;
+    module.add_class::<Redaction>()?;
     Ok(())
 }

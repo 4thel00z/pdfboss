@@ -188,9 +188,14 @@ fn program_glyph(name: &str) -> Option<Decoded> {
     Some(decoded)
 }
 
+/// The one code WinAnsiEncoding assigns to the bullet. Its unused codes
+/// also name the bullet, but only in a font that declares the encoding
+/// (ISO 32000-1 Annex D.2), not in one guessed to use it.
+const WIN_ANSI_BULLET: u8 = 0x95;
+
 /// Resolves `dict[key]`, treating resolution failures and `null` as absent.
 ///
-/// Every function in this module borrows its source rather than owning it: they
+/// Internal functions borrow their source rather than owning it: they
 /// are helpers reached from an entry point that already owns one, and the
 /// `'static` question is settled at that boundary. See
 /// `pdfboss_core::source`'s "Signing a shared algorithm".
@@ -198,6 +203,141 @@ async fn rv<S: AsyncObjectSource>(src: &S, dict: &Dict, key: &str) -> Option<Obj
     let obj = dict.get(key)?;
     let resolved = src.resolve(obj).await.ok()?;
     (!resolved.is_null()).then_some(resolved)
+}
+
+/// The family class and subclass from OS/2 sFamilyClass, followed by
+/// the ten PANOSE classification bytes (ISO 32000-1 §9.8.3.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CidPanose {
+    pub family_class: u8,
+    pub family_subclass: u8,
+    pub classification: [u8; 10],
+}
+
+impl CidPanose {
+    async fn read<S: AsyncObjectSource>(src: &S, descriptor: &Dict) -> Option<Self> {
+        let Object::Dict(style) = rv(src, descriptor, "Style").await? else {
+            return None;
+        };
+        let value = rv(src, &style, "Panose").await?;
+        let [family_class, family_subclass, classification @ ..]: [u8; 12] =
+            value.as_str_bytes()?.try_into().ok()?;
+        Some(Self {
+            family_class,
+            family_subclass,
+            classification,
+        })
+    }
+}
+
+/// CIDFont descriptor entries (ISO 32000-1 §9.8.3, Table 124). Read on
+/// request so ordinary text extraction need not fetch the subset stream.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CidFontDescriptor {
+    /// The font's /Lang name, independent of the document's text language.
+    pub lang: Option<crate::LanguageTag>,
+    /// The /Style dictionary's binary /Panose string.
+    pub panose: Option<CidPanose>,
+    /// Decoded /CIDSet bits, when the font declares a readable set.
+    pub cid_set: Option<Vec<u8>>,
+    /// Font-wide numeric metrics and /FontBBox, with references resolved.
+    pub metrics: Dict,
+    /// /FD class names mapped to just the metrics each class overrides.
+    pub fd: Dict,
+}
+
+impl CidFontDescriptor {
+    /// Follows a resolved Type 0 font's /DescendantFonts to its CIDFont's
+    /// /FontDescriptor (ISO 32000-1 §9.7.4.1 and §9.8.3.1).
+    pub async fn from_type0<S: AsyncObjectSource>(src: S, font: &Dict) -> Option<Self> {
+        let descendant = Font::load_descendant(&src, font).await?;
+        let Object::Dict(descriptor) = rv(&src, &descendant, "FontDescriptor").await? else {
+            return None;
+        };
+        Some(Self::from_descriptor(src, &descriptor).await)
+    }
+
+    /// Reads a resolved /FontDescriptor dictionary. A malformed optional
+    /// entry does not discard its siblings (ISO 32000-1 §9.8.3.1).
+    pub async fn from_descriptor<S: AsyncObjectSource>(src: S, descriptor: &Dict) -> Self {
+        let lang = rv(&src, descriptor, "Lang")
+            .await
+            .and_then(|o| crate::LanguageTag::parse(&o.as_name()?.0));
+        let panose = CidPanose::read(&src, descriptor).await;
+        let cid_set = match rv(&src, descriptor, "CIDSet").await {
+            Some(Object::Stream(stream)) => decoded_stream_data_with(&src, &stream).await.ok(),
+            _ => None,
+        };
+        let metrics = Self::read_metrics(&src, descriptor).await;
+        let mut fd = Dict::new();
+        if let Some(Object::Dict(classes)) = rv(&src, descriptor, "FD").await {
+            for (name, value) in classes.iter() {
+                if let Ok(Object::Dict(class)) = src.resolve(value).await {
+                    let overrides = Self::read_metrics(&src, &class).await;
+                    fd.insert(name.clone(), Object::Dict(overrides));
+                }
+            }
+        }
+        Self {
+            lang,
+            panose,
+            cid_set,
+            metrics,
+            fd,
+        }
+    }
+
+    /// ISO 32000-1 §9.8.3.1: CID 0 is the high bit of byte 0. A missing
+    /// or unreadable /CIDSet leaves membership unknown, not false.
+    pub fn contains_cid(&self, cid: u16) -> Option<bool> {
+        let bits = self.cid_set.as_ref()?;
+        Some(
+            bits.get(usize::from(cid / 8))
+                .is_some_and(|b| b & (0x80 >> (cid % 8)) != 0),
+        )
+    }
+
+    /// Looks up a metric by glyph class and key (without leading slashes).
+    /// The caller identifies the collection-specific class, e.g. Proportional.
+    /// Only that class can override the default (ISO 32000-1 §9.8.3.3, Table 125).
+    pub fn metric(&self, class: &str, key: &str) -> Option<&Object> {
+        self.fd
+            .get_dict(class)
+            .and_then(|d| d.get(key))
+            .or_else(|| self.metrics.get(key))
+    }
+
+    /// ISO 32000-1 §9.8.3.3: /FD entries are metrics only. Never follow
+    /// font programs or nested /FD entries as class overrides.
+    async fn read_metrics<S: AsyncObjectSource>(src: &S, descriptor: &Dict) -> Dict {
+        let mut metrics = Dict::new();
+        for key in [
+            "ItalicAngle",
+            "Ascent",
+            "Descent",
+            "Leading",
+            "CapHeight",
+            "XHeight",
+            "StemV",
+            "StemH",
+            "AvgWidth",
+            "MaxWidth",
+            "MissingWidth",
+        ] {
+            if let Some(value) = rv(src, descriptor, key).await {
+                if value.as_f64().is_some_and(f64::is_finite) {
+                    metrics.insert(pdfboss_core::Name(key.into()), value);
+                }
+            }
+        }
+        if let Some(edges) = Font::font_bbox(src, descriptor).await {
+            metrics.insert(
+                pdfboss_core::Name("FontBBox".into()),
+                Object::Array(edges.map(Object::Real).into()),
+            );
+        }
+        metrics
+    }
 }
 
 impl Font {
@@ -390,6 +530,7 @@ impl Font {
                     self.winansi_high_codes
                         .then(|| encodings::win_ansi(byte))
                         .flatten()
+                        .filter(|&c| c != '\u{2022}' || byte == WIN_ANSI_BULLET)
                 });
                 if let Some(c) = fallback {
                     out.push(c);
@@ -666,17 +807,8 @@ impl Font {
         style
     }
 
-    /// The vertical extent of the descriptor's `/FontBBox` as `(bottom,
-    /// top)` in glyph-space units (ISO 32000-1 Table 122), when the array
-    /// holds four finite numbers enclosing a positive height. An all-zero
-    /// placeholder box, which some producers write, is no evidence and
-    /// yields `None`.
-    ///
-    /// Covers ISO 32000-1 §9.8.1.
-    async fn font_bbox_vertical<S: AsyncObjectSource>(
-        src: &S,
-        descriptor: &Dict,
-    ) -> Option<(f32, f32)> {
+    /// The four finite /FontBBox coordinates (ISO 32000-1 §9.8.1, Table 122).
+    async fn font_bbox<S: AsyncObjectSource>(src: &S, descriptor: &Dict) -> Option<[f64; 4]> {
         let Some(Object::Array(items)) = rv(src, descriptor, "FontBBox").await else {
             return None;
         };
@@ -690,6 +822,21 @@ impl Font {
         if edges.iter().any(|edge| !edge.is_finite()) {
             return None;
         }
+        Some(edges)
+    }
+
+    /// The vertical extent of the descriptor's `/FontBBox` as `(bottom,
+    /// top)` in glyph-space units (ISO 32000-1 Table 122), when the array
+    /// holds four finite numbers enclosing a positive height. An all-zero
+    /// placeholder box, which some producers write, is no evidence and
+    /// yields `None`.
+    ///
+    /// Covers ISO 32000-1 §9.8.1.
+    async fn font_bbox_vertical<S: AsyncObjectSource>(
+        src: &S,
+        descriptor: &Dict,
+    ) -> Option<(f32, f32)> {
+        let edges = Self::font_bbox(src, descriptor).await?;
         let (bottom, top) = (edges[1].min(edges[3]), edges[1].max(edges[3]));
         (top > bottom).then_some((bottom as f32, top as f32))
     }
@@ -1229,6 +1376,110 @@ mod tests {
         block_on(Font::load(&Immediate(&doc), obj.as_dict().unwrap()))
     }
 
+    fn cid_descriptor(entries: &str, objects: &[(u32, &str)]) -> CidFontDescriptor {
+        let mut b = PdfBuilder::new();
+        b.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        b.object(2, "<< /Type /Pages /Kids [] /Count 0 >>");
+        b.object(
+            3,
+            "<< /Type /Font /Subtype /Type0 /DescendantFonts 4 0 R >>",
+        );
+        b.object(4, "[5 0 R]");
+        b.object(5, "<< /Subtype /CIDFontType2 /FontDescriptor 6 0 R >>");
+        b.object(6, &format!("<< /Type /FontDescriptor {entries} >>"));
+        b.stream(7, "/Filter /ASCIIHexDecode", b"8180>");
+        b.stream(8, "/Filter /DCTDecode", &[0xff]);
+        for &(num, body) in objects {
+            b.object(num, body);
+        }
+        let doc = Document::load(b.build(1)).unwrap();
+        let font = doc.get(ObjRef { num: 3, gen: 0 }).unwrap();
+        block_on(crate::CidFontDescriptor::from_type0(
+            Immediate(&doc),
+            font.as_dict().unwrap(),
+        ))
+        .unwrap()
+    }
+
+    // Covers ISO 32000-1 §9.8.3.1 and §9.8.3.2.
+    #[test]
+    fn cid_descriptor_reads_panose_language_and_subset_bits() {
+        let d = cid_descriptor(
+            "/Style 9 0 R /Lang 11 0 R /CIDSet 7 0 R",
+            &[
+                (9, "<< /Panose 10 0 R >>"),
+                (10, "<0105020304050607080900ff>"),
+                (11, "/ja-JP"),
+            ],
+        );
+        assert_eq!(d.lang, crate::LanguageTag::parse("ja-JP"));
+        assert_eq!(
+            d.panose,
+            Some(crate::CidPanose {
+                family_class: 1,
+                family_subclass: 5,
+                classification: [2, 3, 4, 5, 6, 7, 8, 9, 0, 255],
+            })
+        );
+        assert_eq!(d.cid_set, Some(vec![0x81, 0x80]));
+        for cid in [0, 7, 8] {
+            assert_eq!(d.contains_cid(cid), Some(true));
+        }
+        for cid in [1, 6, 9, 15, 16, u16::MAX] {
+            assert_eq!(d.contains_cid(cid), Some(false));
+        }
+    }
+
+    // Covers ISO 32000-1 §9.8.3.3, Table 125.
+    #[test]
+    fn cid_fd_overrides_only_the_named_class_metrics() {
+        let d = cid_descriptor(
+            "/Ascent 900 /Descent 12 0 R /FD 9 0 R",
+            &[
+                (9, "<< /Proportional 10 0 R /HKana << /Ascent 750 >> /Kanji 42 >>"),
+                (10, "<< /Ascent 11 0 R /Descent null /FontBBox [0 12 0 R 500 700] /FontFile2 7 0 R /FD 9 0 R >>"),
+                (11, "700.5"),
+                (12, "-200"),
+            ],
+        );
+        assert_eq!(
+            d.metric("Proportional", "Ascent"),
+            Some(&Object::Real(700.5))
+        );
+        assert_eq!(
+            d.metric("Proportional", "Descent"),
+            Some(&Object::Int(-200))
+        );
+        let bbox = d
+            .metric("Proportional", "FontBBox")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(bbox[1].as_f64(), Some(-200.0));
+        assert_eq!(d.metric("HKana", "Ascent"), Some(&Object::Int(750)));
+        assert_eq!(d.metric("Kanji", "Ascent"), Some(&Object::Int(900)));
+        assert_eq!(d.fd.len(), 2);
+        assert_eq!(d.metric("Proportional", "FontFile2"), None);
+        assert_eq!(d.metric("Proportional", "FD"), None);
+    }
+
+    // Covers ISO 32000-1 §9.8.3.1, §9.8.3.2 and §9.8.3.3.
+    #[test]
+    fn cid_descriptor_ignores_invalid_optional_entries_independently() {
+        let d = cid_descriptor(
+            "/Style << /Panose (short) >> /Lang /de /CIDSet 8 0 R /FD null",
+            &[],
+        );
+        assert_eq!(d.panose, None);
+        assert_eq!(d.lang, crate::LanguageTag::parse("de"));
+        assert_eq!(d.contains_cid(0), None);
+        assert!(d.fd.is_empty());
+        let d = cid_descriptor("/Style << /Panose (1234567890123) >> /Lang (de)", &[]);
+        assert_eq!(d.panose, None);
+        assert_eq!(d.lang, None);
+        assert_eq!(d.contains_cid(0), None);
+    }
+
     // Covers ISO 32000-1 §9.5, §9.6.2.1 and Annex D.2.
     #[test]
     fn simple_winansi_font() {
@@ -1628,6 +1879,10 @@ mod tests {
                 want.to_string(),
                 "code {byte:#04X} must keep its StandardEncoding character",
             );
+        }
+        assert_eq!(f.decode(0x95), "\u{2022}");
+        for unused in [0x7F, 0x81, 0x8D, 0x8F, 0x90, 0x9D] {
+            assert_eq!(f.decode(unused), "\u{FFFD}", "{unused:#04X} is a guess");
         }
     }
 
