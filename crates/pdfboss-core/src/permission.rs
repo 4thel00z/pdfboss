@@ -209,6 +209,8 @@ pub async fn signature_references_with<S: AsyncObjectSource>(
 
 /// Missing optional entries take their table defaults. An invalid DocMDP
 /// level or missing required FieldMDP entry leaves only the reference.
+/// `UR3` is read as `UR`: Table 253 names only the latter, but usage rights
+/// signatures in the field carry the permission key's name.
 ///
 /// Covers ISO 32000-1 §12.8.2.2, §12.8.2.3 and §12.8.2.4.
 async fn transform_params<S: AsyncObjectSource>(
@@ -218,7 +220,7 @@ async fn transform_params<S: AsyncObjectSource>(
 ) -> Option<TransformParams> {
     let default_version = match method {
         "DocMDP" | "FieldMDP" => "1.2",
-        "UR" => "2.2",
+        "UR" | "UR3" => "2.2",
         _ => return None,
     };
     let Object::Dict(dict) = reference.value("TransformParams").await? else {
@@ -246,7 +248,7 @@ async fn transform_params<S: AsyncObjectSource>(
                 version,
             }
         }
-        "UR" => {
+        "UR" | "UR3" => {
             let mut names = async |key: &str| {
                 strings(&entries, key, remaining, |item| match item {
                     Object::Name(name) => Some(name.0),
@@ -436,7 +438,7 @@ mod tests {
         let doc = doc_with_objects(
             "/Perms << /DocMDP 15 0 R /UR3 << /Reference [ \
              << /TransformMethod /UR /TransformParams 3 0 R >> \
-             << /TransformMethod /UR /TransformParams << /Annots [/Modify] >> >> ] >> >>",
+             << /TransformMethod /UR3 /TransformParams << /Annots [/Modify] >> >> ] >> >>",
             &[
                 (
                     3,

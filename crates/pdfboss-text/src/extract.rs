@@ -212,21 +212,13 @@ pub async fn page_spans_and_rulings_with<S: AsyncObjectSource>(
     structure: Option<&StructureTree>,
     order: ReadingOrder,
 ) -> (Vec<TextSpan>, Vec<Ruling>, ExtractReport) {
-    let (mut spans, rulings, report) = match order {
+    match order {
         ReadingOrder::Content => content_order_with(src, page, fonts, oc).await,
         ReadingOrder::StructureTree => {
             structure_tree_order_with(src, page, fonts, oc, structure).await
         }
         ReadingOrder::Geometric => geometric_order_with(src, page, fonts, oc).await,
-    };
-    // Covers ISO 32000-1 §14.9.2.3. Apply the catalog default last, after marked
-    // content and structure elements. An explicit empty /Lang still wins.
-    if let Some(language) = page.document_language() {
-        for span in &mut spans {
-            span.lang.get_or_insert_with(|| language.to_owned());
-        }
     }
-    (spans, rulings, report)
 }
 
 /// The page's spans as the content stream emits them: the walk with no
@@ -268,14 +260,33 @@ async fn structure_tree_order_with<S: AsyncObjectSource>(
     structure: Option<&StructureTree>,
 ) -> (Vec<TextSpan>, Vec<Ruling>, ExtractReport) {
     let Some(tree) = structure else {
-        return content_order_with(src, page, fonts, oc).await;
+        let (mut spans, rulings, report) = content_order_with(src, page, fonts, oc).await;
+        default_language(page, &mut spans);
+        return (spans, rulings, report);
     };
     let (mut spans, rulings, _, mut report, recorded) =
         walk_with::<S, Recorded>(&src, page, fonts, oc, ReadingOrder::Content).await;
     if structure_order(&src, tree, page, &mut spans, &recorded.ids).await {
         report.order = ReadingOrder::StructureTree;
     }
+    default_language(page, &mut spans);
     (spans, rulings, report)
+}
+
+/// Gives the catalog's language to every span that neither its marked
+/// content nor a structure element tagged; an explicit empty `/Lang` stays.
+/// Only the structure-tree order calls this: the other orders never read
+/// the elements, so they cannot tell an untagged span from one whose
+/// element declares another language.
+///
+/// Covers ISO 32000-1 §14.9.2.3.
+fn default_language(page: &Page, spans: &mut [TextSpan]) {
+    let Some(language) = page.document_language() else {
+        return;
+    };
+    for span in spans {
+        span.lang.get_or_insert_with(|| language.to_owned());
+    }
 }
 
 /// Runs the page's content stream (and any form XObjects) and collects

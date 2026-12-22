@@ -208,8 +208,10 @@ async fn subitem_with<S: AsyncObjectSource>(
 }
 
 /// Read a file specification's `/CI`, or return None for a missing or invalid
-/// dictionary. A declared field must match its schema type. With no matching
-/// field, retain numbers and text without guessing whether a string is a date.
+/// dictionary. The specification's own `/Type` is not checked, as in
+/// [`super::file_spec_with`]. A declared field must match its schema type.
+/// With no matching field, retain numbers and text without guessing whether
+/// a string is a date.
 ///
 /// Covers ISO 32000-1 §7.11.6.
 pub async fn collection_item_with<S: AsyncObjectSource>(
@@ -217,15 +219,7 @@ pub async fn collection_item_with<S: AsyncObjectSource>(
     file_spec: &Object,
     schema: &BTreeMap<String, CollectionField>,
 ) -> Option<CollectionItem> {
-    let spec = dictionary(src, file_spec, "Filespec").await?;
-    item_with(src, &spec, schema).await
-}
-
-async fn item_with<S: AsyncObjectSource>(
-    src: &S,
-    spec: &Dict,
-    schema: &BTreeMap<String, CollectionField>,
-) -> Option<CollectionItem> {
+    let spec = resolved_dict(src, file_spec).await?;
     let dict = dictionary(src, spec.get("CI")?, "CollectionItem").await?;
     let mut item = CollectionItem::new();
     for (key, object) in dict.iter() {
@@ -273,13 +267,10 @@ pub async fn collection_with<S: AsyncObjectSource>(src: &S, trailer: &Dict) -> O
     let mut initial_file = None;
     let mut items = BTreeMap::new();
     for (key, spec) in names_with(src, trailer, NameTree::EmbeddedFiles).await {
-        let Some(spec) = dictionary(src, &spec, "Filespec").await else {
-            continue;
-        };
         if requested.as_ref() == Some(&key) {
             initial_file = Some(key.clone());
         }
-        if let Some(item) = item_with(src, &spec, &schema).await {
+        if let Some(item) = collection_item_with(src, &spec, &schema).await {
             items.insert(key, item);
         }
     }
@@ -443,6 +434,34 @@ mod tests {
         assert_eq!(collection.sort[1].field, "B");
         assert!(!collection.sort[1].ascending);
         assert!(collection.items[b"x".as_slice()].is_empty());
+    }
+
+    /// The collection covers the files `embedded_files` lists, whatever
+    /// `/Type` their specifications carry.
+    // Covers ISO 32000-1 §12.3.5 and §7.11.6.
+    #[test]
+    fn collection_covers_every_listed_file_whatever_its_type() {
+        for ty in ["", "/Type /F", "/Type /FileSpec", "/Type /Filespec"] {
+            let doc = doc(
+                "/Collection << /D (a) >> /Names << /EmbeddedFiles << /Names [(a) 3 0 R] >> >>",
+                &[(
+                    3,
+                    &format!("<< {ty} /F (a.txt) /EF << /F 30 0 R >> /CI << /N 7 >> >>"),
+                )],
+            );
+            assert_eq!(doc.embedded_files().len(), 1, "{ty}");
+            let collection = read(&doc).unwrap();
+            assert_eq!(
+                collection.initial_file.as_deref(),
+                Some(b"a".as_slice()),
+                "{ty}"
+            );
+            assert_eq!(
+                collection.items[b"a".as_slice()]["N"].value,
+                Some(CollectionValue::Integer(7)),
+                "{ty}"
+            );
+        }
     }
 
     // Covers ISO 32000-1 §12.3.5.

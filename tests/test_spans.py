@@ -284,8 +284,9 @@ class TestDocumentSpans:
 
 class TestAsyncSpans:
     @pytest.mark.asyncio
-    async def test_catalog_language_is_the_span_default(self) -> None:
-        """ISO 32000-1 §14.9.2.3: a marked sequence overrides the catalog."""
+    async def test_catalog_language_is_the_default_in_structure_order(self) -> None:
+        """ISO 32000-1 §14.9.2.3: a marked sequence overrides the catalog.
+        Content order leaves an untagged span undecided."""
         data = build_pdf(
             {
                 1: b"<< /Type /Catalog /Pages 2 0 R /Lang 6 0 R >>",
@@ -305,9 +306,12 @@ class TestAsyncSpans:
         )
         sync_doc = Document(data=data)
         doc = await AsyncDocument.from_bytes(data)
-        expected = [("Hello", "en-GB"), ("Bonjour", "fr")]
-        assert [(s.text, s.lang) for s in sync_doc.spans()] == expected
-        assert [(s.text, s.lang) async for s in doc.spans()] == expected
+        for order, default in (("structure-tree", "en-GB"), ("content", None)):
+            expected = [("Hello", default), ("Bonjour", "fr")]
+            spans = sync_doc.spans(reading_order=order)
+            assert [(s.text, s.lang) for s in spans] == expected
+            async_spans = doc.spans(reading_order=order)
+            assert [(s.text, s.lang) async for s in async_spans] == expected
 
     @pytest.mark.asyncio
     async def test_page_spans_match_sync(self, hello_pdf: Path) -> None:

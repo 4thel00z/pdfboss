@@ -381,10 +381,12 @@ pub struct TextSpan {
     /// element above it. A description, not a replacement: `text` stays
     /// what was shown.
     pub alt: Option<String>,
-    /// The effective `/Lang` (ISO 32000-1 §14.9.2.3): the innermost marked-content
-    /// sequence declaring one, then the nearest structure element declaring
-    /// one under [`ReadingOrder::StructureTree`], then the catalog default.
-    /// An explicit empty string stops inheritance. `None` means none was supplied.
+    /// The `/Lang` of the innermost marked-content sequence declaring one
+    /// (ISO 32000-1 §14.9.2.3). Under [`ReadingOrder::StructureTree`], failing
+    /// that, the nearest structure element's, then the catalog default; an
+    /// explicit empty string stops the search. The other orders do not read
+    /// the structure tree, so `None` there leaves the language undecided:
+    /// see `Document::language` for the default.
     pub lang: Option<String>,
     /// The expansion of the abbreviation or acronym the span shows (ISO
     /// 32000-1 §14.9.5): the `/E` of the innermost marked-content sequence
@@ -3017,9 +3019,34 @@ mod tests {
         assert_eq!(spans[3].lang.as_deref(), Some("en"));
     }
 
+    /// Content and geometric order never look at the structure tree, so the
+    /// catalog default must not stand in for a language an element declares.
     // Covers ISO 32000-1 §14.9.2.3.
     #[test]
-    fn untagged_pages_reuse_the_catalog_language_in_every_order() {
+    fn orders_that_skip_the_structure_tree_do_not_guess_the_catalog_language() {
+        let doc = tagged_doc(TWO_COLUMNS, "", |b| {
+            b.object(
+                1,
+                "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 10 0 R /Lang (en) >>",
+            );
+            b.object(
+                13,
+                "<< /Type /StructElem /S /P /P 11 0 R /Pg 3 0 R /K [0 2] /Lang (de) >>",
+            );
+        });
+        let page = doc.page(0).unwrap();
+        for order in [ReadingOrder::Content, ReadingOrder::Geometric] {
+            let spans = extract_spans(&doc, &page, order).unwrap();
+            assert!(spans.iter().all(|s| s.lang.is_none()), "{order:?}");
+        }
+        let spans = extract_spans(&doc, &page, ReadingOrder::StructureTree).unwrap();
+        assert_eq!(spans[0].lang.as_deref(), Some("de"));
+        assert_eq!(spans[2].lang.as_deref(), Some("en"));
+    }
+
+    // Covers ISO 32000-1 §14.9.2.3.
+    #[test]
+    fn untagged_pages_take_the_catalog_language_in_structure_order() {
         let content =
             b"BT /F1 12 Tf 72 720 Td (plain) Tj /Span << /Lang (fr) >> BDC (bonjour) Tj EMC ET";
         let doc = tagged_doc(content, "", |b| {
@@ -3032,7 +3059,8 @@ mod tests {
         for order in ReadingOrder::ALL {
             let spans = block_on(extract_spans_with(&src, &page, None, None, order)).unwrap();
             assert_eq!(texts(&spans), ["plain", "bonjour"]);
-            assert_eq!(spans[0].lang.as_deref(), Some("en-US"));
+            let default = (order == ReadingOrder::StructureTree).then_some("en-US");
+            assert_eq!(spans[0].lang.as_deref(), default, "{order:?}");
             assert_eq!(spans[1].lang.as_deref(), Some("fr"));
         }
         assert_eq!(src.resolutions(1), 0);

@@ -188,6 +188,11 @@ fn program_glyph(name: &str) -> Option<Decoded> {
     Some(decoded)
 }
 
+/// The one code WinAnsiEncoding assigns to the bullet. Its unused codes
+/// also name the bullet, but only in a font that declares the encoding
+/// (ISO 32000-1 Annex D.2), not in one guessed to use it.
+const WIN_ANSI_BULLET: u8 = 0x95;
+
 /// Resolves `dict[key]`, treating resolution failures and `null` as absent.
 ///
 /// Internal functions borrow their source rather than owning it: they
@@ -525,6 +530,7 @@ impl Font {
                     self.winansi_high_codes
                         .then(|| encodings::win_ansi(byte))
                         .flatten()
+                        .filter(|&c| c != '\u{2022}' || byte == WIN_ANSI_BULLET)
                 });
                 if let Some(c) = fallback {
                     out.push(c);
@@ -1873,6 +1879,10 @@ mod tests {
                 want.to_string(),
                 "code {byte:#04X} must keep its StandardEncoding character",
             );
+        }
+        assert_eq!(f.decode(0x95), "\u{2022}");
+        for unused in [0x7F, 0x81, 0x8D, 0x8F, 0x90, 0x9D] {
+            assert_eq!(f.decode(unused), "\u{FFFD}", "{unused:#04X} is a guess");
         }
     }
 
