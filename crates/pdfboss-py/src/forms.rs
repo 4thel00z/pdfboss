@@ -12,7 +12,7 @@ use pdfboss_core::{
     ChoiceOption as CoreChoiceOption, DefaultAppearance as CoreDefaultAppearance,
     FieldFlags as CoreFieldFlags, FieldType, FormField as CoreFormField,
     InteractiveForm as CoreInteractiveForm, Quadding, Signature as CoreSignature,
-    Widget as CoreWidget,
+    Widget as CoreWidget, XfaPacket as CoreXfaPacket,
 };
 
 use crate::{
@@ -36,7 +36,7 @@ fn button_kind_str(kind: ButtonKind) -> &'static str {
     }
 }
 
-fn quadding_str(quadding: Quadding) -> &'static str {
+pub(crate) fn quadding_str(quadding: Quadding) -> &'static str {
     match quadding {
         Quadding::Left => "left",
         Quadding::Centered => "centered",
@@ -535,7 +535,7 @@ impl Signature {
 /// from the nearest ancestor that has them.
 #[pyclass(frozen)]
 pub(crate) struct FormField {
-    inner: CoreFormField,
+    pub(crate) inner: CoreFormField,
 }
 
 impl From<CoreFormField> for FormField {
@@ -833,6 +833,44 @@ impl DefaultAppearance {
     }
 }
 
+/// One stream of the form's XFA resource, listed by `Document.xfa_packets`
+/// and decoded by `Document.xfa_packet_data`.
+#[pyclass(frozen)]
+pub(crate) struct XfaPacket {
+    pub(crate) inner: CoreXfaPacket,
+}
+
+impl From<CoreXfaPacket> for XfaPacket {
+    fn from(inner: CoreXfaPacket) -> XfaPacket {
+        XfaPacket { inner }
+    }
+}
+
+#[pymethods]
+impl XfaPacket {
+    /// The packet's name, such as `"template"` or `"datasets"`; `None`
+    /// when a single stream holds the whole resource.
+    #[getter]
+    fn name(&self) -> Option<&str> {
+        self.inner.name.as_deref()
+    }
+
+    /// The stream's `(num, gen)` reference.
+    #[getter]
+    #[pyo3(name = "ref")]
+    fn object_ref(&self) -> (u32, u16) {
+        ref_tuple(self.inner.stream)
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "XfaPacket(name={}, ref={:?})",
+            repr_opt_str(self.inner.name.as_deref()),
+            self.object_ref()
+        )
+    }
+}
+
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<InteractiveForm>()?;
     module.add_class::<DefaultAppearance>()?;
@@ -842,6 +880,7 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<AppearanceCharacteristics>()?;
     module.add_class::<ChoiceOption>()?;
     module.add_class::<Signature>()?;
+    module.add_class::<XfaPacket>()?;
     Ok(())
 }
 

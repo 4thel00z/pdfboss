@@ -279,8 +279,9 @@ class Span:
         """The language of the span's text (ISO 32000-1 14.9.2): the
         ``/Lang`` of the marked-content sequence it was shown inside, else,
         under structure-tree reading order, the ``/Lang`` of the nearest
-        structure element above it. The catalog language is the fallback.
-        ``None`` means that no language was supplied."""
+        structure element above it, then the catalog's. ``None`` leaves the
+        language undecided: the other orders do not read the structure
+        tree, so fall back to ``Document.language`` there."""
 
     @property
     def expansion(self) -> str | None:
@@ -565,6 +566,49 @@ class Document:
         certifying and usage rights signatures read as data and not
         verified; ``None`` without the dictionary."""
 
+    def effective_version(self) -> str:
+        """The version the file declares (ISO 32000-1 7.5.2): the header's,
+        raised by a later ``/Version`` in the catalog, e.g. ``"2.0"``.
+        ``version`` is the header's alone. Releases the GIL."""
+
+    def trapped(self) -> Literal["true", "false", "unknown"]:
+        """Whether the document has been trapped for printing (ISO 32000-1
+        14.11.6), ``/Trapped`` in the information dictionary;
+        ``"unknown"`` when absent. Releases the GIL."""
+
+    def xmp_metadata(self) -> bytes | None:
+        """The catalog's XMP packet (ISO 32000-1 14.3.2), decoded and not
+        interpreted; ``None`` without one. Releases the GIL. Raises
+        ``PdfError`` when the stream will not decode."""
+
+    def named_pages(self) -> list[NamedPage]:
+        """The pages and invisible page templates the catalog names for use
+        in forms (ISO 32000-1 12.7.6), pages first. Releases the GIL."""
+
+    def collection(self) -> Collection | None:
+        """How the catalog presents the embedded files as a portable
+        collection (ISO 32000-1 12.3.5); ``None`` for an ordinary
+        document. Releases the GIL."""
+
+    def xfa_packets(self) -> list[XfaPacket]:
+        """The streams of the form's XFA resource (ISO 32000-1 12.7.8) in
+        order; empty without one. Releases the GIL."""
+
+    def xfa_packet_data(self, packet: XfaPacket) -> bytes:
+        """The decoded bytes of one XFA packet, its XML not interpreted.
+        Releases the GIL. Raises ``PdfError`` when the stream will not
+        decode."""
+
+    def permission_references(self) -> PermissionReferences | None:
+        """What the catalog's permission handlers declare (ISO 32000-1
+        12.8.4), read as data and neither verified nor enforced;
+        ``None`` without the dictionary. Releases the GIL."""
+
+    def signature_references(self, field: FormField) -> list[SignatureReference]:
+        """The references of the signature ``field`` holds (ISO 32000-1
+        12.8.1, Table 253), not verified; empty for an unsigned field or
+        one of another type. Releases the GIL."""
+
     def requirements(self) -> list[Requirement]:
         """The requirements the catalog lists (ISO 32000-1 12.10.1), in
         order: the features a reader needs to show the document as
@@ -794,6 +838,43 @@ class Page:
         """The actions the page's additional-actions dictionary fires when
         the page opens and closes (ISO 32000-1 12.6.3, Table 195), in that
         order; empty without one. Releases the GIL."""
+
+    def user_unit(self) -> float:
+        """The size of one unit of the page's space in points (ISO 32000-1
+        14.11.2, Table 30), 1.0 unless the page sets ``/UserUnit``. The page
+        boxes and text positions are in these units. Releases the GIL."""
+
+    def tab_order(self) -> Literal["row", "column", "structure"] | None:
+        """The order the page asks for when tabbing through its annotations
+        (ISO 32000-1 12.5.1), ``/Tabs``; ``None`` when it asks for none.
+        Releases the GIL."""
+
+    def xmp_metadata(self) -> bytes | None:
+        """The page's own XMP packet (ISO 32000-1 14.3.2), decoded and not
+        interpreted; ``None`` without one. Releases the GIL. Raises
+        ``PdfError`` when the stream will not decode."""
+
+    def user_properties(self, item: ContentItem, element: tuple[int, int]) -> list[UserProperty]:
+        """The user properties of a structure element (ISO 32000-1
+        14.7.5.4), in file order; empty without any. ``element`` is a
+        ``(num, gen)`` reference from ``item.path``. Releases the GIL."""
+
+    def print_field(self, item: ContentItem, element: tuple[int, int]) -> PrintField | None:
+        """The attributes of a form field printed as page content (ISO
+        32000-1 14.8.5.6); ``None`` unless the element is a Form.
+        ``element`` is a
+        ``(num, gen)`` reference from ``item.path``. Releases the GIL."""
+
+    def table_cell(self, item: ContentItem, element: tuple[int, int]) -> TableCell | None:
+        """The spans, headers and scope of a table cell (ISO 32000-1
+        14.8.5.7); ``None`` unless the element is a TH or TD.
+        ``element`` is a
+        ``(num, gen)`` reference from ``item.path``. Releases the GIL."""
+
+    def table_summary(self, item: ContentItem, element: tuple[int, int]) -> str | None:
+        """The summary of a table (ISO 32000-1 14.8.5.7); ``None`` unless
+        the element is a Table that has one. ``element`` is a
+        ``(num, gen)`` reference from ``item.path``. Releases the GIL."""
 
     def content_items(self) -> list[ContentItem]:
         """The page's content items in structure-tree order (ISO 32000-1
@@ -2212,6 +2293,11 @@ class Annotation:
     """The markup entries (ISO 32000-1 12.5.6.2); ``None`` for a subtype
     that is not a markup annotation (Link, Popup, Widget and the like)."""
 
+    details: Caret | FreeText | Redaction | None
+    """The entries of the subtype itself, for a caret (ISO 32000-1
+    12.5.6.11), free text (12.5.6.6) or redaction (12.5.6.23) annotation;
+    ``None`` for every other subtype."""
+
     state: str | None
     """The state a text annotation sets on the annotation it replies to
     (ISO 32000-1 12.5.6.3), or the state model's default; ``None`` when it
@@ -2247,6 +2333,225 @@ class Annotation:
     additional_actions: list[TriggeredAction]
     """The actions the annotation's trigger events fire, ``/AA``, in the
     order of Tables 194 and 196."""
+
+class Caret:
+    """The entries of a caret annotation (ISO 32000-1 12.5.6.11, Table
+    180), which marks where text was edited; ``Annotation.details``."""
+
+    rectangle_differences: list[float] | None
+    """How far the caret sits inside the annotation rectangle, ``/RD``:
+    left, bottom, right and top distances."""
+
+    symbol: Literal["none", "paragraph"]
+    """``"paragraph"`` for a new paragraph, ``/Sy``."""
+
+class FreeText:
+    """The entries of a free text annotation (ISO 32000-1 12.5.6.6, Table
+    174), text shown on the page itself; ``Annotation.details``."""
+
+    default_appearance: bytes | None
+    """The default appearance string, ``/DA``."""
+
+    quadding: Literal["left", "centered", "right"]
+    default_style: str | None
+    """The default style string, a CSS fragment as written, ``/DS``."""
+
+    callout: list[tuple[float, float]] | None
+    """The callout line's points: start, optional knee, end, ``/CL``."""
+
+    cloud_intensity: float | None
+    """The intensity of a cloudy border, ``/BE``; ``None`` for a plain
+    one."""
+
+    rectangle_differences: list[float] | None
+    """How far the text box sits inside the annotation rectangle, ``/RD``:
+    left, bottom, right and top distances."""
+
+    border_style: dict[str, object] | None
+    """The border style dictionary as plain Python data, ``/BS``."""
+
+    line_ending: str
+    """The callout's line ending as written, ``/LE``; ``"None"`` when
+    absent."""
+
+class Redaction:
+    """The entries of a redaction annotation (ISO 32000-1 12.5.6.23, Table
+    192): content marked for removal, which reading neither removes nor
+    hides; ``Annotation.details``."""
+
+    quad_points: list[list[tuple[float, float]]] | None
+    """The regions to remove, four points each in file order; ``None`` when
+    the annotation rectangle is the region."""
+
+    interior_color: list[float] | None
+    """The colour components the region is filled with afterwards,
+    ``/IC``."""
+
+    overlay_appearance: tuple[int, int] | None
+    """The form drawn over the region as a ``(num, gen)`` reference,
+    ``/RO``."""
+
+    overlay_text: str | None
+    repeat: bool
+    """Whether the overlay text repeats to fill the region."""
+
+    default_appearance: bytes | None
+    quadding: Literal["left", "centered", "right"]
+
+class Collection:
+    """How the catalog presents the embedded files (ISO 32000-1 12.3.5,
+    Table 155); returned by ``Document.collection``."""
+
+    view: Literal["details", "tiles", "hidden"]
+    initial_file: bytes | None
+    """The name tree key of the file shown first, ``/D``; ``None`` for the
+    containing document."""
+
+    schema: dict[str, CollectionField]
+    """The columns by field key."""
+
+    sort: list[tuple[str, bool]]
+    """The sort keys in priority order, as ``(field, ascending)`` pairs."""
+
+    items: dict[bytes, dict[str, CollectionSubitem]]
+    """The values each file carries, by name tree key and field key. A file
+    without any is left out; ``Document.embedded_files`` lists all."""
+
+class CollectionField:
+    """One column of a collection (ISO 32000-1 12.3.5, Table 157)."""
+
+    subtype: str
+    """What the column shows, as written: ``"S"``, ``"D"`` or ``"N"`` for a
+    text, date or number of the file's item, ``"F"``, ``"Desc"``,
+    ``"ModDate"``, ``"CreationDate"`` or ``"Size"`` for the file's own
+    data."""
+
+    name: str
+    """The column title."""
+
+    order: int | None
+    visible: bool
+    editable: bool
+
+class CollectionSubitem:
+    """One value a file carries for a collection column (ISO 32000-1
+    7.11.6)."""
+
+    value: str | int | float | None
+    """The value, a date as an ISO 8601 string; ``None`` when only a prefix
+    is given."""
+
+    prefix: str | None
+    """Text shown before the value and ignored when sorting."""
+
+class NamedPage:
+    """A page the catalog names for use in forms (ISO 32000-1 12.7.6);
+    returned by ``Document.named_pages``."""
+
+    name: bytes
+    ref: tuple[int, int]
+    kind: Literal["visible", "template"]
+    """``"visible"`` for a page of the document, ``"template"`` for an
+    invisible one outside the page tree."""
+
+    page: int | None
+    """The 0-based index of a visible page; ``None`` for a template."""
+
+class XfaPacket:
+    """One stream of the form's XFA resource (ISO 32000-1 12.7.8);
+    ``Document.xfa_packet_data`` decodes it."""
+
+    name: str | None
+    """The packet's name, such as ``"template"``; ``None`` when a single
+    stream holds the whole resource."""
+
+    ref: tuple[int, int]
+
+class PermissionReferences:
+    """What the catalog's permission handlers declare (ISO 32000-1
+    12.8.4), neither verified nor enforced."""
+
+    doc_mdp: list[SignatureReference]
+    usage_rights: list[SignatureReference]
+
+class SignatureReference:
+    """One entry of a signature's ``/Reference`` array (ISO 32000-1 12.8.1,
+    Table 253)."""
+
+    transform_method: str
+    """``"DocMDP"``, ``"UR"`` (often written ``"UR3"``), ``"FieldMDP"`` or
+    an undefined name, as written."""
+
+    transform_params: DocMdpParams | UsageRights | FieldMdpParams | None
+    """The transform's parameters; ``None`` for another method or
+    unreadable ones."""
+
+    data: tuple[int, int] | None
+    digest_method: str
+
+class DocMdpParams:
+    """The changes a certifying signature declares it allows (ISO 32000-1
+    12.8.2.2, Table 254)."""
+
+    permission: int
+    """1 for no changes, 2 for filling forms and signing, 3 for annotating
+    as well."""
+
+    version: str
+
+class FieldMdpParams:
+    """The form fields a signature declares it covers (ISO 32000-1
+    12.8.2.4, Table 256)."""
+
+    action: Literal["all", "include", "exclude"]
+    fields: list[str]
+    version: str
+
+class UsageRights:
+    """The rights a usage rights signature lists, as written (ISO 32000-1
+    12.8.2.3, Table 255)."""
+
+    version: str
+    restrict_permissions: bool
+    """Whether permissions the signature does not grant are withheld,
+    ``/P``."""
+
+    message: str | None
+    document: list[str]
+    annotations: list[str]
+    form: list[str]
+    signature: list[str]
+    embedded_files: list[str]
+
+class UserProperty:
+    """One user property of a structure element (ISO 32000-1 14.7.5.4,
+    Table 328)."""
+
+    name: str
+    value: object
+    formatted: str | None
+    hidden: bool
+
+class PrintField:
+    """The attributes of a form field printed as page content (ISO 32000-1
+    14.8.5.6, Table 348)."""
+
+    role: Literal["radio-button", "check-box", "push-button", "text-value"] | None
+    checked: Literal["on", "off", "neutral"]
+    description: str | None
+
+class TableCell:
+    """The table attributes of a header or data cell (ISO 32000-1
+    14.8.5.7, Table 349)."""
+
+    row_span: int
+    col_span: int
+    headers: list[bytes]
+    """The element identifiers of the cell's headers."""
+
+    scope: Literal["row", "column", "both"] | None
+    """The cells a header cell applies to; ``None`` when not given and for
+    a data cell."""
 
 class AsyncDocument:
     """A PDF document opened for async I/O.
@@ -2471,6 +2776,33 @@ class AsyncDocument:
         """The permission handlers, the async twin of
         ``Document.permission_handlers``."""
 
+    async def effective_version(self) -> str:
+        """The async twin of ``Document.effective_version``."""
+
+    async def trapped(self) -> Literal["true", "false", "unknown"]:
+        """The async twin of ``Document.trapped``."""
+
+    async def xmp_metadata(self) -> bytes | None:
+        """The async twin of ``Document.xmp_metadata``."""
+
+    async def named_pages(self) -> list[NamedPage]:
+        """The async twin of ``Document.named_pages``."""
+
+    async def collection(self) -> Collection | None:
+        """The async twin of ``Document.collection``."""
+
+    async def xfa_packets(self) -> list[XfaPacket]:
+        """The async twin of ``Document.xfa_packets``."""
+
+    async def xfa_packet_data(self, packet: XfaPacket) -> bytes:
+        """The async twin of ``Document.xfa_packet_data``."""
+
+    async def permission_references(self) -> PermissionReferences | None:
+        """The async twin of ``Document.permission_references``."""
+
+    async def signature_references(self, field: FormField) -> list[SignatureReference]:
+        """The async twin of ``Document.signature_references``."""
+
     async def requirements(self) -> list[Requirement]:
         """The requirements, the async twin of ``Document.requirements``."""
 
@@ -2638,6 +2970,27 @@ class AsyncPage:
     async def additional_actions(self) -> list[TriggeredAction]:
         """The page's additional actions, the async twin of
         ``Page.additional_actions``."""
+
+    async def user_unit(self) -> float:
+        """The async twin of ``Page.user_unit``."""
+
+    async def tab_order(self) -> Literal["row", "column", "structure"] | None:
+        """The async twin of ``Page.tab_order``."""
+
+    async def xmp_metadata(self) -> bytes | None:
+        """The async twin of ``Page.xmp_metadata``."""
+
+    async def user_properties(self, item: ContentItem, element: tuple[int, int]) -> list[UserProperty]:
+        """The async twin of ``Page.user_properties``."""
+
+    async def print_field(self, item: ContentItem, element: tuple[int, int]) -> PrintField | None:
+        """The async twin of ``Page.print_field``."""
+
+    async def table_cell(self, item: ContentItem, element: tuple[int, int]) -> TableCell | None:
+        """The async twin of ``Page.table_cell``."""
+
+    async def table_summary(self, item: ContentItem, element: tuple[int, int]) -> str | None:
+        """The async twin of ``Page.table_summary``."""
 
     async def content_items(self) -> list[ContentItem]:
         """The page's content items in structure-tree order, the async

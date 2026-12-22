@@ -35,10 +35,13 @@ use pdfboss_render::RenderCache;
 use pdfboss_text::{FontCache, TextSpan};
 
 mod annotations;
+mod attributes;
 mod catalog;
+mod collection;
 mod document;
 mod forms;
 mod layout;
+mod signatures;
 mod write;
 
 /// The bytes of a buffer-like argument, copied once.
@@ -207,6 +210,27 @@ fn dict_to_py<'py>(py: Python<'py>, dict: &Dict) -> PyResult<Bound<'py, PyDict>>
         out.set_item(key.0.as_str(), object_to_py(py, value)?)?;
     }
     Ok(out)
+}
+
+/// The object reference a Python `(num, gen)` tuple names.
+fn object_ref((num, gen): (u32, u16)) -> ObjRef {
+    ObjRef { num, gen }
+}
+
+fn trapped_str(trapped: pdfboss_core::Trapped) -> &'static str {
+    match trapped {
+        pdfboss_core::Trapped::True => "true",
+        pdfboss_core::Trapped::False => "false",
+        pdfboss_core::Trapped::Unknown => "unknown",
+    }
+}
+
+fn tab_order_str(order: pdfboss_core::TabOrder) -> &'static str {
+    match order {
+        pdfboss_core::TabOrder::Row => "row",
+        pdfboss_core::TabOrder::Column => "column",
+        pdfboss_core::TabOrder::Structure => "structure",
+    }
 }
 
 /// An object reference as the `(num, gen)` tuple the Python API uses.
@@ -1049,6 +1073,89 @@ impl Document {
             .map(document::PermissionHandlers::from)
     }
 
+    /// The version the file declares: the header's, raised by a later one in
+    /// the catalog, e.g. "2.0". Releases the GIL while it is read.
+    fn effective_version(&self, py: Python<'_>) -> String {
+        version_string(self.with_shared(py, |doc| doc.effective_version()))
+    }
+
+    /// Whether the document has been trapped for printing: `"true"`,
+    /// `"false"` or `"unknown"`. Releases the GIL while it is read.
+    fn trapped(&self, py: Python<'_>) -> &'static str {
+        trapped_str(self.with_shared(py, |doc| doc.trapped()))
+    }
+
+    /// The catalog's XMP packet, decoded and not interpreted; `None`
+    /// without one. Releases the GIL. Raises `PdfError` when the stream
+    /// will not decode.
+    fn xmp_metadata<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyBytes>>> {
+        let packet = self
+            .with_shared(py, |doc| doc.xmp_metadata())
+            .map_err(pdf_err)?;
+        Ok(packet.map(|bytes| PyBytes::new(py, &bytes)))
+    }
+
+    /// The pages and invisible page templates the catalog names for use in
+    /// forms, pages first. Releases the GIL while they are read.
+    fn named_pages(&self, py: Python<'_>) -> Vec<collection::NamedPage> {
+        self.with_shared(py, |doc| doc.named_pages())
+            .into_iter()
+            .map(collection::NamedPage::from)
+            .collect()
+    }
+
+    /// How the catalog presents the embedded files as a collection; `None`
+    /// for an ordinary document. Releases the GIL while it is read.
+    fn collection(&self, py: Python<'_>) -> Option<collection::Collection> {
+        self.with_shared(py, |doc| doc.collection())
+            .map(collection::Collection::from)
+    }
+
+    /// The streams of the form's XFA resource in order; empty without one.
+    /// Releases the GIL while they are read.
+    fn xfa_packets(&self, py: Python<'_>) -> Vec<forms::XfaPacket> {
+        self.with_shared(py, |doc| doc.xfa_packets())
+            .into_iter()
+            .map(forms::XfaPacket::from)
+            .collect()
+    }
+
+    /// The decoded bytes of one XFA packet, its XML not interpreted.
+    /// Releases the GIL. Raises `PdfError` when the stream will not decode.
+    fn xfa_packet_data<'py>(
+        &self,
+        py: Python<'py>,
+        packet: PyRef<'py, forms::XfaPacket>,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let packet = packet.inner.clone();
+        let bytes = self
+            .with_shared(py, move |doc| doc.xfa_packet_data(&packet))
+            .map_err(pdf_err)?;
+        Ok(PyBytes::new(py, &bytes))
+    }
+
+    /// What the catalog's permission handlers declare, read as data and
+    /// neither verified nor enforced; `None` without the dictionary.
+    /// Releases the GIL while it is read.
+    fn permission_references(&self, py: Python<'_>) -> Option<signatures::PermissionReferences> {
+        self.with_shared(py, |doc| doc.permission_references())
+            .map(signatures::PermissionReferences::from)
+    }
+
+    /// The references of the signature a field holds; empty for an
+    /// unsigned field or one of another type. Releases the GIL.
+    fn signature_references<'py>(
+        &self,
+        py: Python<'py>,
+        field: PyRef<'py, forms::FormField>,
+    ) -> Vec<signatures::SignatureReference> {
+        let field = field.inner.clone();
+        let found = self.with_shared(py, move |doc| {
+            pdfboss_core::block_on(field.signature_references_with(&pdfboss_core::Immediate(doc)))
+        });
+        signatures::signature_references(found)
+    }
+
     /// The requirements the catalog lists, in order: the features a reader
     /// needs to show the document as intended, each with the handlers for
     /// a reader that lacks it. Releases the GIL while they are read.
@@ -1622,6 +1729,112 @@ impl Page {
         })
     }
 
+    /// The size of one unit of the page's space in points, 1.0 unless the
+    /// page sets its own. The page boxes are in these units. Releases the
+    /// GIL.
+    fn user_unit(&self, py: Python<'_>) -> f64 {
+        py.allow_threads(|| CoreDocument::from_seed(self.seed.clone()).user_unit(&self.page))
+    }
+
+    /// The order the page asks for when tabbing through its annotations:
+    /// `"row"`, `"column"` or `"structure"`; `None` when it asks for none.
+    /// Releases the GIL.
+    fn tab_order(&self, py: Python<'_>) -> Option<&'static str> {
+        py.allow_threads(|| CoreDocument::from_seed(self.seed.clone()).tab_order(&self.page))
+            .map(tab_order_str)
+    }
+
+    /// The page's own XMP packet, decoded and not interpreted; `None`
+    /// without one. Releases the GIL. Raises `PdfError` when the stream
+    /// will not decode.
+    fn xmp_metadata<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyBytes>>> {
+        let packet = py
+            .allow_threads(|| {
+                CoreDocument::from_seed(self.seed.clone()).metadata_stream(self.page.dict())
+            })
+            .map_err(pdf_err)?;
+        Ok(packet.map(|bytes| PyBytes::new(py, &bytes)))
+    }
+
+    /// The user properties of `element`, a `(num, gen)` reference from
+    /// `item.path`, in file order; empty without any. Releases the
+    /// GIL.
+    fn user_properties<'py>(
+        &self,
+        py: Python<'py>,
+        item: PyRef<'py, document::ContentItem>,
+        element: (u32, u16),
+    ) -> Vec<attributes::UserProperty> {
+        let placement = item.inner.placement.clone();
+        let found = py.allow_threads(|| {
+            let doc = CoreDocument::from_seed(self.seed.clone());
+            pdfboss_core::block_on(
+                placement.user_properties_with(pdfboss_core::Immediate(&doc), object_ref(element)),
+            )
+        });
+        found
+            .into_iter()
+            .map(attributes::UserProperty::from)
+            .collect()
+    }
+
+    /// The printed-field attributes of `element`, a `(num, gen)` reference
+    /// from `item.path`; `None` unless it is a Form. Releases the
+    /// GIL.
+    fn print_field<'py>(
+        &self,
+        py: Python<'py>,
+        item: PyRef<'py, document::ContentItem>,
+        element: (u32, u16),
+    ) -> Option<attributes::PrintField> {
+        let placement = item.inner.placement.clone();
+        let found = py.allow_threads(|| {
+            let doc = CoreDocument::from_seed(self.seed.clone());
+            pdfboss_core::block_on(
+                placement.print_field_with(pdfboss_core::Immediate(&doc), object_ref(element)),
+            )
+        });
+        found.map(attributes::PrintField::from)
+    }
+
+    /// The spans, headers and scope of `element`, a `(num, gen)` reference
+    /// from `item.path`; `None` unless it is a TH or TD. Releases the
+    /// GIL.
+    fn table_cell<'py>(
+        &self,
+        py: Python<'py>,
+        item: PyRef<'py, document::ContentItem>,
+        element: (u32, u16),
+    ) -> Option<attributes::TableCell> {
+        let placement = item.inner.placement.clone();
+        let found = py.allow_threads(|| {
+            let doc = CoreDocument::from_seed(self.seed.clone());
+            pdfboss_core::block_on(
+                placement.table_cell_with(pdfboss_core::Immediate(&doc), object_ref(element)),
+            )
+        });
+        found.map(attributes::TableCell::from)
+    }
+
+    /// The summary of `element`, a `(num, gen)` reference from `item.path`;
+    /// `None` unless it is a Table that has one. Releases the
+    /// GIL.
+    fn table_summary<'py>(
+        &self,
+        py: Python<'py>,
+        item: PyRef<'py, document::ContentItem>,
+        element: (u32, u16),
+    ) -> Option<String> {
+        let placement = item.inner.placement.clone();
+        let found = py.allow_threads(|| {
+            let doc = CoreDocument::from_seed(self.seed.clone());
+            pdfboss_core::block_on(
+                placement.table_summary_with(pdfboss_core::Immediate(&doc), object_ref(element)),
+            )
+        });
+        found
+    }
+
     /// The page's annotations in the order of its `/Annots` array, each
     /// with its markup entries, reply state, link destination, attached
     /// file and actions read as data; empty for a page without any.
@@ -1629,7 +1842,7 @@ impl Page {
     fn annotations(&self, py: Python<'_>) -> PyResult<Vec<annotations::Annotation>> {
         let (found, pages) = py.allow_threads(|| {
             let doc = CoreDocument::from_seed(self.seed.clone());
-            (doc.annotations(&self.page), page_index_of(&doc))
+            (doc.detailed_annotations(&self.page), page_index_of(&doc))
         });
         annotations::annotations(py, found, &pages)
     }
@@ -1925,8 +2138,8 @@ impl Span {
 
     /// The language of the span's text (ISO 32000-1 14.9.2): its
     /// marked-content sequence's /Lang, else under structure-tree order the
-    /// nearest structure element's, then the catalog default. None when
-    /// no language was supplied.
+    /// nearest structure element's, then the catalog default. None leaves
+    /// it undecided; `Document.language` is the default.
     #[getter]
     fn lang(&self) -> Option<String> {
         self.inner.lang.clone()
@@ -2865,6 +3078,117 @@ impl AsyncDocument {
         })
     }
 
+    /// The async twin of `Document.effective_version`; a coroutine.
+    fn effective_version<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let inner = self.inner.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            Ok::<String, PyErr>(version_string(inner.effective_version().await))
+        })
+    }
+
+    /// The async twin of `Document.trapped`; a coroutine.
+    fn trapped<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let inner = self.inner.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            Ok::<&'static str, PyErr>(trapped_str(inner.trapped().await))
+        })
+    }
+
+    /// The async twin of `Document.xmp_metadata`; a coroutine.
+    fn xmp_metadata<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let inner = self.inner.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            let packet = inner.xmp_metadata().await.map_err(aio_err)?;
+            Python::with_gil(|py| {
+                Ok::<Option<Py<PyBytes>>, PyErr>(
+                    packet.map(|bytes| PyBytes::new(py, &bytes).unbind()),
+                )
+            })
+        })
+    }
+
+    /// The async twin of `Document.named_pages`; a coroutine.
+    fn named_pages<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let inner = self.inner.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            Ok::<Vec<collection::NamedPage>, PyErr>(
+                inner
+                    .named_pages()
+                    .await
+                    .into_iter()
+                    .map(collection::NamedPage::from)
+                    .collect(),
+            )
+        })
+    }
+
+    /// The async twin of `Document.collection`; a coroutine.
+    fn collection<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let inner = self.inner.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            Ok::<Option<collection::Collection>, PyErr>(
+                inner.collection().await.map(collection::Collection::from),
+            )
+        })
+    }
+
+    /// The async twin of `Document.xfa_packets`; a coroutine.
+    fn xfa_packets<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let inner = self.inner.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            Ok::<Vec<forms::XfaPacket>, PyErr>(
+                inner
+                    .xfa_packets()
+                    .await
+                    .into_iter()
+                    .map(forms::XfaPacket::from)
+                    .collect(),
+            )
+        })
+    }
+
+    /// The async twin of `Document.xfa_packet_data`; a coroutine.
+    fn xfa_packet_data<'py>(
+        &self,
+        py: Python<'py>,
+        packet: PyRef<'py, forms::XfaPacket>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let inner = self.inner.clone();
+        let packet = packet.inner.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            let bytes = inner.xfa_packet_data(&packet).await.map_err(aio_err)?;
+            Python::with_gil(|py| Ok::<Py<PyBytes>, PyErr>(PyBytes::new(py, &bytes).unbind()))
+        })
+    }
+
+    /// The async twin of `Document.permission_references`; a coroutine.
+    fn permission_references<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let inner = self.inner.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            Ok::<Option<signatures::PermissionReferences>, PyErr>(
+                inner
+                    .permission_references()
+                    .await
+                    .map(signatures::PermissionReferences::from),
+            )
+        })
+    }
+
+    /// The async twin of `Document.signature_references`; a coroutine.
+    fn signature_references<'py>(
+        &self,
+        py: Python<'py>,
+        field: PyRef<'py, forms::FormField>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let inner = self.inner.clone();
+        let field = field.inner.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            Ok::<Vec<signatures::SignatureReference>, PyErr>(signatures::signature_references(
+                field.signature_references_with(&inner).await,
+            ))
+        })
+    }
+
     fn requirements<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
@@ -3270,6 +3594,105 @@ impl AsyncPage {
         })
     }
 
+    /// The async twin of `Page.user_unit`; a coroutine.
+    fn user_unit<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let doc = self.doc.clone();
+        let page = self.page.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            Ok::<f64, PyErr>(doc.user_unit(&page).await)
+        })
+    }
+
+    /// The async twin of `Page.tab_order`; a coroutine.
+    fn tab_order<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let doc = self.doc.clone();
+        let page = self.page.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            Ok::<Option<&'static str>, PyErr>(doc.tab_order(&page).await.map(tab_order_str))
+        })
+    }
+
+    /// The async twin of `Page.xmp_metadata`; a coroutine.
+    fn xmp_metadata<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let doc = self.doc.clone();
+        let page = self.page.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            let packet = doc.metadata_stream(page.dict()).await.map_err(aio_err)?;
+            Python::with_gil(|py| {
+                Ok::<Option<Py<PyBytes>>, PyErr>(
+                    packet.map(|bytes| PyBytes::new(py, &bytes).unbind()),
+                )
+            })
+        })
+    }
+
+    /// The async twin of `Page.user_properties`; a coroutine.
+    fn user_properties<'py>(
+        &self,
+        py: Python<'py>,
+        item: PyRef<'py, document::ContentItem>,
+        element: (u32, u16),
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let doc = self.doc.clone();
+        let placement = item.inner.placement.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            let found = placement
+                .user_properties_with(doc, object_ref(element))
+                .await;
+            Ok::<Vec<attributes::UserProperty>, PyErr>(
+                found
+                    .into_iter()
+                    .map(attributes::UserProperty::from)
+                    .collect(),
+            )
+        })
+    }
+
+    /// The async twin of `Page.print_field`; a coroutine.
+    fn print_field<'py>(
+        &self,
+        py: Python<'py>,
+        item: PyRef<'py, document::ContentItem>,
+        element: (u32, u16),
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let doc = self.doc.clone();
+        let placement = item.inner.placement.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            let found = placement.print_field_with(doc, object_ref(element)).await;
+            Ok::<Option<attributes::PrintField>, PyErr>(found.map(attributes::PrintField::from))
+        })
+    }
+
+    /// The async twin of `Page.table_cell`; a coroutine.
+    fn table_cell<'py>(
+        &self,
+        py: Python<'py>,
+        item: PyRef<'py, document::ContentItem>,
+        element: (u32, u16),
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let doc = self.doc.clone();
+        let placement = item.inner.placement.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            let found = placement.table_cell_with(doc, object_ref(element)).await;
+            Ok::<Option<attributes::TableCell>, PyErr>(found.map(attributes::TableCell::from))
+        })
+    }
+
+    /// The async twin of `Page.table_summary`; a coroutine.
+    fn table_summary<'py>(
+        &self,
+        py: Python<'py>,
+        item: PyRef<'py, document::ContentItem>,
+        element: (u32, u16),
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let doc = self.doc.clone();
+        let placement = item.inner.placement.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            let found = placement.table_summary_with(doc, object_ref(element)).await;
+            Ok::<Option<String>, PyErr>(found)
+        })
+    }
+
     /// The annotations, the async twin of `Page.annotations`; coroutine
     /// resolving to a list.
     fn annotations<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
@@ -3277,7 +3700,7 @@ impl AsyncPage {
         let page = self.page.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
             let pages = aio_page_index(&doc);
-            let found = doc.annotations(&page).await;
+            let found = doc.detailed_annotations(&page).await;
             Python::with_gil(|py| annotations::annotations(py, found, &pages))
         })
     }
@@ -3744,6 +4167,9 @@ fn _pdfboss(m: &Bound<'_, PyModule>) -> PyResult<()> {
     annotations::register(m)?;
     layout::register(m)?;
     document::register(m)?;
+    collection::register(m)?;
+    signatures::register(m)?;
+    attributes::register(m)?;
     write::register(m.py(), m)?;
     Ok(())
 }
