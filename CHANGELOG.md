@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.18.0](https://github.com/4thel00z/pdfboss/compare/v2.17.0...v2.18.0) (2026-12-23)
+
+
+### Features
+
+* read collections, form metadata, CID font descriptors and document attributes (ISO 32000) ([#289](https://github.com/4thel00z/pdfboss/issues/289)) ([f9ff667](https://github.com/4thel00z/pdfboss/commit/f9ff6672859dd5824a9b51d5d2c7069874173fad))
+
+
+### Documentation
+
+* **failure-modes:** name the bullet evidence by the squash commit ([#290](https://github.com/4thel00z/pdfboss/issues/290)) ([1b8a591](https://github.com/4thel00z/pdfboss/commit/1b8a59158d05c6c04e8132d6a22d52cece53f8f9))
+
 ## [2.17.0](https://github.com/4thel00z/pdfboss/compare/v2.16.3...v2.17.0) (2026-11-28)
 
 
