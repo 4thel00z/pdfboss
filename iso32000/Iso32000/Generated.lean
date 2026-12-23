@@ -2777,7 +2777,8 @@ def Generated.citations13 : List Citation := [
   ⟨some 1, some (.clause [9, 6, 2, 2]), "crates/pdfboss-write/src/font.rs", 267, true⟩,
   ⟨some 1, some (.clause [9, 5]), "crates/pdfboss-write/src/font.rs", 319, true⟩,
   ⟨some 1, some (.clause [9, 6, 2, 1]), "crates/pdfboss-write/src/font.rs", 319, true⟩,
-  ⟨none, none, "crates/pdfboss-write/src/importer.rs", 204, false⟩,
+  ⟨some 1, some (.clause [7, 3, 10]), "crates/pdfboss-write/src/importer.rs", 177, false⟩,
+  ⟨none, none, "crates/pdfboss-write/src/importer.rs", 211, false⟩,
   ⟨none, some (.clause [12, 3, 2]), "crates/pdfboss-write/src/pdf.rs", 216, false⟩,
   ⟨none, some (.clause [12, 5, 6, 5]), "crates/pdfboss-write/src/pdf.rs", 216, false⟩,
   ⟨none, some (.clause [12, 6, 4, 7]), "crates/pdfboss-write/src/pdf.rs", 216, false⟩,
@@ -2815,7 +2816,8 @@ def Generated.citations13 : List Citation := [
   ⟨some 1, some (.clause [14, 3, 2]), "crates/pdfboss-write/src/xmp.rs", 138, true⟩,
   ⟨some 1, some (.clause [14, 4]), "crates/pdfboss-write/tests/encrypt.rs", 220, true⟩,
   ⟨some 1, some (.clause [12, 3, 2, 2]), "crates/pdfboss-write/tests/importer.rs", 119, true⟩,
-  ⟨none, none, "crates/pdfboss-write/tests/importer.rs", 491, true⟩,
+  ⟨some 1, some (.clause [7, 3, 10]), "crates/pdfboss-write/tests/importer.rs", 214, true⟩,
+  ⟨none, none, "crates/pdfboss-write/tests/importer.rs", 567, true⟩,
   ⟨some 1, some (.clause [14, 3, 3]), "crates/pdfboss-write/tests/roundtrip.rs", 42, true⟩,
   ⟨some 1, some (.clause [8, 10, 2]), "crates/pdfboss-write/tests/roundtrip.rs", 228, true⟩,
   ⟨some 1, some (.clause [8, 4, 5]), "crates/pdfboss-write/tests/roundtrip.rs", 397, true⟩,
@@ -2844,12 +2846,12 @@ def Generated.citations13 : List Citation := [
   ⟨some 1, some (.clause [12, 3, 3]), "crates/pdfboss-write/tests/roundtrip.rs", 964, true⟩,
   ⟨some 1, some (.clause [12, 4, 2]), "crates/pdfboss-write/tests/roundtrip.rs", 1214, true⟩,
   ⟨some 1, some (.clause [12, 4, 2]), "crates/pdfboss-write/tests/roundtrip.rs", 1262, true⟩,
-  ⟨some 1, some (.clause [12, 4, 2]), "crates/pdfboss-write/tests/roundtrip.rs", 1282, true⟩,
-  ⟨some 1, some (.clause [12, 4, 2]), "crates/pdfboss-write/tests/roundtrip.rs", 1310, true⟩,
-  ⟨some 1, some (.clause [12, 4, 2]), "crates/pdfboss-write/tests/roundtrip.rs", 1330, true⟩
+  ⟨some 1, some (.clause [12, 4, 2]), "crates/pdfboss-write/tests/roundtrip.rs", 1282, true⟩
 ]
 
 def Generated.citations14 : List Citation := [
+  ⟨some 1, some (.clause [12, 4, 2]), "crates/pdfboss-write/tests/roundtrip.rs", 1310, true⟩,
+  ⟨some 1, some (.clause [12, 4, 2]), "crates/pdfboss-write/tests/roundtrip.rs", 1330, true⟩,
   ⟨some 1, some (.clause [12, 3, 2, 2]), "crates/pdfboss-write/tests/roundtrip.rs", 1346, true⟩,
   ⟨some 1, some (.clause [12, 3, 2]), "crates/pdfboss-write/tests/roundtrip.rs", 1346, true⟩,
   ⟨some 1, some (.clause [12, 6, 3]), "crates/pdfboss-write/tests/roundtrip.rs", 1346, true⟩,

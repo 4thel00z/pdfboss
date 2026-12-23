@@ -63,7 +63,8 @@ impl<'w, 's> Importer<'w, 's> {
     }
 
     /// The whole reachable graph from the source catalog; returns the
-    /// new root ref. Substitutions apply.
+    /// new root ref. Substitutions apply. A source without its catalog
+    /// object is refused.
     pub fn document(&mut self) -> Result<ObjRef> {
         let root = self
             .source
@@ -72,6 +73,7 @@ impl<'w, 's> Importer<'w, 's> {
             .trailer
             .get_ref("Root")
             .ok_or(Error::MissingRoot)?;
+        self.source.0.get(root).map_err(core_error)?;
         let new_root = self.reference(root);
         self.finish()?;
         Ok(new_root)
@@ -171,14 +173,19 @@ impl<'w, 's, S: AsyncObjectSource> Importer<'w, 's, S> {
 
     /// Drains the pending queue, fetching each queued object from the
     /// source: the implementation behind [`Importer::finish`].
+    /// A reference to an object the source does not have is a reference to
+    /// null (ISO 32000-1 §7.3.10) and is copied as one; an object that is
+    /// there but cannot be read is an error.
     pub async fn finish_with(&mut self) -> Result<()> {
         while let Some(r) = self.pending.pop() {
             let target = self.map[&r];
             let body = match self.substitutions.remove(&r) {
                 Some(body) => body,
-                None => match self.source.get(r).await.map_err(core_error)? {
-                    Object::Stream(s) => self.copy_stream(&s)?,
-                    other => self.copy(&other)?,
+                None => match self.source.get(r).await {
+                    Ok(Object::Stream(s)) => self.copy_stream(&s)?,
+                    Ok(other) => self.copy(&other)?,
+                    Err(pdfboss_core::Error::ObjectNotFound(..)) => Object::Null,
+                    Err(error) => return Err(core_error(error)),
                 },
             };
             self.writer.fill(target, body)?;
