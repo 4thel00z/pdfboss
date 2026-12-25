@@ -654,7 +654,7 @@ fn run_calculator(program: &[Calc], inputs: &[f32]) -> Option<Vec<Value>> {
             Calc::Cos => calc_unary(&mut stack, |a| Some(a.to_radians().cos()))?,
             Calc::Cvi => calc_unary(&mut stack, |a| calc_int(a).map(|i| i as f32))?,
             Calc::Cvr => calc_unary(&mut stack, Some)?,
-            Calc::Div => calc_binary(&mut stack, |a, b| (b != 0.0).then(|| a / b))?,
+            Calc::Div => calc_binary(&mut stack, |a, b| (b != 0.0).then_some(a / b))?,
             Calc::Exp => calc_binary(&mut stack, |a, b| Some(a.powf(b)))?,
             Calc::Floor => calc_unary(&mut stack, |a| Some(a.floor()))?,
             Calc::Idiv => calc_binary(&mut stack, |a, b| {
