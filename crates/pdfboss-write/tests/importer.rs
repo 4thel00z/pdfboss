@@ -5,8 +5,8 @@ use pdfboss_core::{Dict, Document, Name, ObjRef, Object, Rect, Stream};
 use pdfboss_output::{extract_text, ReadingOrder};
 use pdfboss_testkit::{encrypted_rc4_doc, multi_page_doc, simple_doc, PdfBuilder};
 use pdfboss_write::{
-    merge_documents, watermark, watermark_with, Error, Importer, Page, PageSize, Pdf, Standard14,
-    WriteOptions, Writer, XrefStyle,
+    merge_documents, rewrite_document, split_part, watermark, watermark_with, Error, Importer,
+    Page, PageSize, Pdf, Standard14, WriteOptions, Writer, XrefStyle,
 };
 
 fn name(text: &str) -> Name {
@@ -157,6 +157,82 @@ fn page_import_of_a_linked_source_carries_the_linked_page_along() {
         1,
         "the carried copy of page 2 sits outside the new /Kids tree"
     );
+}
+
+/// A one-page source whose link names two objects the file does not have,
+/// as a page extracted from a longer document leaves behind.
+fn page_with_a_dead_link() -> Document {
+    let mut b = PdfBuilder::new();
+    b.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    b.object(
+        2,
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+    );
+    b.object(
+        3,
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R] >>",
+    );
+    b.stream(4, "", b"(page-marker)");
+    b.object(
+        5,
+        "<< /Type /Annot /Subtype /Link /Rect [0 0 100 20] \
+         /Dest [78 0 R /Fit] /A 71 0 R >>",
+    );
+    Document::load(b.build(1)).expect("base document loads")
+}
+
+fn assert_dead_link_is_null(bytes: Vec<u8>) {
+    assert!(count_occurrences(&bytes, b"(page-marker)") > 0);
+    let reloaded = Document::load(bytes).expect("assembled document loads");
+    assert_eq!(reloaded.page_count(), 1);
+    let page = reloaded.page(0).expect("the one page exists");
+    let annots = page
+        .dict()
+        .get("Annots")
+        .and_then(Object::as_array)
+        .expect("the annotations are kept");
+    let link = reloaded.resolve(&annots[0]).expect("the link resolves");
+    let link = link.as_dict().expect("the link is a dictionary");
+    let dest = link
+        .get("Dest")
+        .and_then(Object::as_array)
+        .expect("the destination is kept");
+    let Object::Ref(target) = dest[0] else {
+        panic!("unexpected destination page: {:?}", dest[0]);
+    };
+    assert_eq!(
+        reloaded.get(target).expect("the target has a body"),
+        Object::Null
+    );
+    let action = link.get_ref("A").expect("the action is kept");
+    assert_eq!(
+        reloaded.get(action).expect("the action has a body"),
+        Object::Null
+    );
+}
+
+// Covers ISO 32000-1 §7.3.10.
+#[test]
+fn a_reference_to_a_missing_object_is_copied_as_null() {
+    let doc = page_with_a_dead_link();
+    assert_dead_link_is_null(
+        merge_documents(&[(&doc, None)], plain_table_options()).expect("the page merges"),
+    );
+    assert_dead_link_is_null(
+        split_part(&doc, 0..1, plain_table_options()).expect("the page splits"),
+    );
+    assert_dead_link_is_null(
+        rewrite_document(&doc, plain_table_options()).expect("the document rewrites"),
+    );
+}
+
+#[test]
+fn a_source_without_its_catalog_object_is_refused() {
+    let mut b = PdfBuilder::new();
+    b.object(2, "<< /Type /Pages /Kids [] /Count 0 >>");
+    let doc = Document::load(b.build(1)).expect("the damaged source still loads");
+    let error = rewrite_document(&doc, plain_table_options()).expect_err("no catalog to copy");
+    assert_eq!(error.to_string(), "object 1 0 not found");
 }
 
 #[test]

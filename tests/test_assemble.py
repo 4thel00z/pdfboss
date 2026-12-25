@@ -7,6 +7,7 @@ import asyncio
 from collections.abc import AsyncIterator
 
 import pytest
+from conftest import classic_pdf
 
 import pdfboss
 from pdfboss._pdfboss.write import PartBuilder
@@ -112,6 +113,29 @@ def test_split_parts_raises_pdf_error_from_the_first_part() -> None:
     with pytest.raises(pdfboss.PdfError):
         next(parts)
     assert list(parts) == []
+
+
+def test_a_page_linking_to_a_missing_object_splits_merges_and_rewrites() -> None:
+    data = classic_pdf(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+                b"/Annots [4 0 R] >>"
+            ),
+            4: (
+                b"<< /Type /Annot /Subtype /Link /Rect [0 0 100 20] "
+                b"/Dest [78 0 R /Fit] >>"
+            ),
+        }
+    )
+    outputs = [*split_parts(data, 1), merge([data]), rewrite(data)]
+    assert len(outputs) == 3
+    for output in outputs:
+        doc = pdfboss.Document(data=output)
+        assert doc.page_count == 1
+        assert [a.subtype for a in doc[0].annotations()] == ["Link"]
 
 
 def test_split_parts_takes_password_by_keyword_only() -> None:

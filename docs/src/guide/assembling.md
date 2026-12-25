@@ -22,7 +22,7 @@ combined = merge([(report_bytes, [1, 2, 3, 4, 5, 6, 7, 8]), appendix_bytes])
 
 Only the pages themselves are imported: document-level trees carried by the inputs, such as outlines, name trees and optional content, are not part of the merged output.
 
-Link annotations are not yet rewritten for the new page tree. When a merged or split page carries a link annotation pointing at another page of its source, that referenced page's objects ride along in the output outside the new page tree, unreferenced by any `/Kids` array (a larger file than the selection alone would need), and the link still resolves to those carried objects rather than to whichever imported page they came from.
+Link annotations are not yet rewritten for the new page tree. When a merged or split page carries a link annotation pointing at another page of its source, that referenced page's objects ride along in the output outside the new page tree, unreferenced by any `/Kids` array (a larger file than the selection alone would need), and the link still resolves to those carried objects rather than to whichever imported page they came from. A link to a page its source no longer has keeps its place and points at null.
 
 ## Splitting
 
