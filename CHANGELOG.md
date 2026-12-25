@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.18.2](https://github.com/4thel00z/pdfboss/compare/v2.18.1...v2.18.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* **render:** satisfy the Rust 1.101 clippy lint in the calculator ([#294](https://github.com/4thel00z/pdfboss/issues/294)) ([d677c98](https://github.com/4thel00z/pdfboss/commit/d677c98609245d49bf1d5f7636c294fe20308dfb))
+
 ## [2.18.1](https://github.com/4thel00z/pdfboss/compare/v2.18.0...v2.18.1) (2026-12-25)
 
 
