@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.18.1](https://github.com/4thel00z/pdfboss/compare/v2.18.0...v2.18.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **write:** copy references to missing objects as null ([#292](https://github.com/4thel00z/pdfboss/issues/292)) ([fa001a1](https://github.com/4thel00z/pdfboss/commit/fa001a19816cd160e4f859c596e5f30768f1c9d3))
+
 ## [2.18.0](https://github.com/4thel00z/pdfboss/compare/v2.17.0...v2.18.0) (2026-12-23)
 
 
